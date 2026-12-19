@@ -10,8 +10,9 @@
 - **Advisor's Stock review gets the stock the site counts for your account.** A linked build writes it
   into Plans.lua with the plans, so purchases made on any character show there.
 - **Two builds.** `tools/build_sync_helper.py --edition full` builds the maintainer's Sync with the site
-  account; the default, `public`, is the release. The full build does not replace itself with a
-  release download.
+  account into `dist/full`; the default, `public`, is the release in `dist`. The builder refuses to
+  write either edition into the other one's folder, and the full build does not replace itself with
+  a release download.
 - **Test runs now isolate their data and process lock.** Each test gets its own temporary aggregator
   folder and clears the optional website-controls override, so a running helper cannot change another
   test's result.

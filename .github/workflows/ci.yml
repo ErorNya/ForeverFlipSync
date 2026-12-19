@@ -65,4 +65,4 @@ jobs:
 
       - name: Build and self-test the frozen Windows helper
         if: runner.os == 'Windows'
-        run: python tools/build_sync_helper.py --output dist
+        run: python tools/build_sync_helper.py --edition public --output dist

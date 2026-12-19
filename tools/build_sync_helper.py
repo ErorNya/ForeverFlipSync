@@ -17,6 +17,19 @@ else:
     from runtime_licenses import stage_licenses, verify_licenses
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
+PUBLIC_OUTPUT = ROOT / 'dist'
+FULL_OUTPUT = PUBLIC_OUTPUT / 'full'
+
+
+def build_output(edition: str, requested: pathlib.Path | None = None) -> pathlib.Path:
+    """Return the output folder, keeping the maintainer build beside the release build."""
+    output = (requested if requested is not None else
+              (FULL_OUTPUT if edition == 'full' else PUBLIC_OUTPUT)).resolve()
+    public = PUBLIC_OUTPUT.resolve()
+    private = FULL_OUTPUT.resolve()
+    if (edition == 'full' and output == public) or (edition == 'public' and output == private):
+        raise ValueError(f'{edition} build cannot use the other edition output folder: {output}')
+    return output
 
 
 def version_resource(version):
@@ -58,13 +71,14 @@ def check_runtime(executable):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--output', type=pathlib.Path, default=ROOT/'dist')
+    parser.add_argument('--output', type=pathlib.Path,
+                        help='output folder (defaults to dist for public, dist/full for full)')
     # public: the release, Get 7 day prices and no site account; full: the maintainer's build (edition.py)
     parser.add_argument('--edition', choices=('public', 'full'), default='public')
     args = parser.parse_args()
     if os.name != 'nt':
         parser.error('Build the Windows helper on Windows')
-    output = args.output.resolve()
+    output = build_output(args.edition, args.output)
     work = output/'helper-build'
     work.mkdir(parents=True, exist_ok=True)
     from PyInstaller.utils.win32 import versioninfo

@@ -15,6 +15,23 @@ import site_link
 from tools import build_sync_helper as build
 
 
+class BuildOutputTests(unittest.TestCase):
+    def test_default_output_keeps_private_and_public_builds_separate(self):
+        self.assertEqual(build.build_output('public'), build.ROOT / 'dist')
+        self.assertEqual(build.build_output('full'), build.ROOT / 'dist' / 'full')
+
+    def test_explicit_output_is_respected(self):
+        with tempfile.TemporaryDirectory() as folder:
+            requested = pathlib.Path(folder) / 'custom'
+            self.assertEqual(build.build_output('full', requested), requested.resolve())
+
+    def test_editions_cannot_write_each_other_s_output_folder(self):
+        with self.assertRaises(ValueError):
+            build.build_output('full', build.PUBLIC_OUTPUT)
+        with self.assertRaises(ValueError):
+            build.build_output('public', build.FULL_OUTPUT)
+
+
 @unittest.skipUnless(sys.platform == "win32", "Windows executable resources")
 class VersionResourceTests(unittest.TestCase):
     def test_beta_resource_matches_sync_and_round_trips_through_pyinstaller(self):

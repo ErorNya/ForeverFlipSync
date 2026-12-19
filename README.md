@@ -180,16 +180,22 @@ For a paired CI run, dispatch the Sync CI workflow on the candidate branch with 
 `addon_ref` input set to the matching addon commit SHA. Leaving it blank tests against
 the default addon branch. CI builds a test executable without signing or publishing it.
 
-Build the Windows executable with the following commands. The Windows test suite and the build
-use the same versions of Pillow and pystray. Windows CI also builds the executable and runs its
-offline self-test before the release workflow signs a separate build from the approved tag.
+Build the two Windows executables into separate folders. The `full` build is the maintainer's
+private Sync with the linked-site account features. The `public` build is the player download and
+the only one that the release workflow signs and publishes. The full build does not replace itself
+with the public release.
 
 ```powershell
 python -m pip install -r requirements-helper.txt
-python tools/build_sync_helper.py --output dist
+# Your local Sync
+python tools/build_sync_helper.py --edition full --output dist/full
+
+# The release Sync
+python tools/build_sync_helper.py --edition public --output dist
 ```
 
-The build checks the Windows version resource, bundled licenses and offline self-test.
+Omitting `--output` keeps the same separation: `public` goes to `dist`, while `full` goes to
+`dist/full`. The build checks the Windows version resource, bundled licenses and offline self-test.
 In Windows Explorer, open Properties and select Details to see the release version
 and Sync name under Product version. A beta also carries the Windows prerelease flag.
 
