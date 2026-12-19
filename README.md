@@ -41,7 +41,7 @@ result with the SHA-256 beside the EXE on GitHub.
   this result when you close the app. A site that supports the new check can confirm an unchanged
   price pack without sending its contents again. Older sites still send the whole pack.
   The button, automatic checks and `ForeverFlipSync.exe --site-prices` all use `/api/sync/free`.
-  Today in UTC counts as one of the seven dates. A pack with older days or hourly records
+  The snapshot's UTC date counts as one of the seven dates. A pack with older days or hourly records
   fails validation before any file is replaced. Local history can span more than seven days.
 - **Choosing markets.** Both automatic and manual downloads check the character folders under
   `_forever_/WTF/Account/<account>` against that account's Forever Flip saves. Log in with the addon
@@ -104,7 +104,8 @@ in the public app only changes where it keeps files.
 ## Using Sync
 
 Select your installation under **Game** and choose **Sync now** to refresh community scans.
-**Settings** controls automatic sync, automatic site prices, closing to the tray and starting with Windows.
+**Settings** controls automatic sync, automatic site prices and closing to the tray.
+**Start in tray with Windows** is available outside Portable mode.
 Sync now uses the current light or dark design. Older saved Classic appearance values are
 ignored, so they cannot bring back the removed layout.
 
@@ -119,6 +120,7 @@ exe from this repository at the same tag.
 
 ### Installing Sync
 
+You can run the downloaded EXE directly. It keeps its profile in `%APPDATA%\ForeverFlipSync`.
 Run `ForeverFlipSync.exe --setup` or choose **Settings → Install Sync…** in the packaged app.
 Select a mode, choose a writable destination with **Browse…**, then choose **Install**.
 Quit any running copy from the tray before opening `ForeverFlipSync.exe` in the selected folder.
@@ -142,9 +144,34 @@ use a destination separate from the running executable's folder.
 The installer recognises an existing copy by `ForeverFlipSync.portable.json` or
 `ForeverFlipSync.install.json`. It stages the new executable before replacing the old one.
 
+### Backups and removal
+
+The profile holds settings, saved sign-ins and sync state. Quit from the tray before copying it.
+Sync keeps two addon backup ZIPs per game in `addon-backups` for the first installation and
+`profiles/<id>/addon-backups` for additional ones. Back up the game's `WTF` folder separately.
+
+To remove Sync, disable **Start in tray with Windows** if available, sign out of GitHub if
+connected and select **Quit** in the tray. For Full installation, run the supplied uninstaller.
+For a standalone or portable copy, remove the EXE. Save any profile or backup files you need
+before removing them. The game addon and SavedVariables are separate.
+
+### One-time downloads
+
+Quit the running copy first. In PowerShell, run one command from the folder containing the EXE.
+These commands leave your saved sharing preference unchanged.
+
+| Command | Result |
+|---|---|
+| `.\ForeverFlipSync.exe --site-prices` | Request up to seven days of site prices for detected Forever markets in public Sync. |
+| `.\ForeverFlipSync.exe --once --download-only` | Run one sync pass without uploads. |
+
+`--site-prices`, `--download-only` and `--upload` cannot be combined. See the
+[command-line reference](https://github.com/ErorNya/ForeverFlip/blob/main/docs/community.md#command-line-options)
+for game paths, updates and diagnostics.
+
 ### Upgrading to Forever Flip
 
-Exit the previous helper before starting Forever Flip Sync. The first run moves your previous
+Exit the previous helper before starting Forever Flip Sync. Outside Portable mode, the first run moves your previous
 profile into `%APPDATA%\ForeverFlipSync`. Existing settings in that folder take precedence.
 Conflicting previous files are kept in a local `previous-profile-*`
 folder under the new profile. Both generations of encrypted sign-ins and site price packs work.
