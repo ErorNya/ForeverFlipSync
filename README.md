@@ -9,6 +9,9 @@ The public download gets **up to seven days of site prices** without an
 account. Only GitHub scan sharing needs a sign-in. There is no site sign-in, private journal or
 listing upload, plan download or 30-day site feed in the public app.
 
+The stable release is [Forever Flip 0x36 + Sync 0xAD](https://github.com/ErorNya/ForeverFlip/releases/tag/v3.6.0).
+The addon repository keeps the [release verification record](https://github.com/ErorNya/ForeverFlip/blob/main/docs/release-3.6.0.md).
+
 **Sync 0xAD for 3.6.0 is unsigned.** Windows cannot verify the publisher. Download it from
 the [addon releases](https://github.com/ErorNya/ForeverFlip/releases). Before starting Sync,
 run `Get-FileHash .\ForeverFlipSync.exe -Algorithm SHA256` in PowerShell and compare the
