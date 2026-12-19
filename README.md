@@ -204,8 +204,9 @@ the default addon branch. CI builds a test executable without signing or publish
 
 Build the two Windows executables into separate folders. The `full` build is the maintainer's
 private Sync with the linked-site account features. The `public` build is the player download and
-the only one that the release workflow signs and publishes. The full build does not replace itself
-with the public release.
+the only one that the release workflow publishes. Signing is required for future stable releases,
+while `v3.6.0` was published unsigned under its documented one-time exception. The full build does
+not replace itself with the public release.
 
 ```powershell
 python -m pip install -r requirements-helper.txt
