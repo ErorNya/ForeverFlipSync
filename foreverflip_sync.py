@@ -572,6 +572,10 @@ def download_shared(game: pathlib.Path, repo: str, uploaded: list[str] | None = 
     # The houses' files come at once, not one after another: each is a separate request.
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
         bodies = list(pool.map(fetch, [scope for scope, _ in wanted]))
+    # Scans of a house the installed site pack covers are dropped by the pack's loader before the
+    # addon reads them: written here they only made Data.lua several megabytes larger.
+    cover = ffscan.official_cover(game)
+    downloaded = 0  # the count reported, whether or not the pack made a scan unnecessary
     for (scope, extra), body in zip(wanted, bodies):
         if body is None:
             if report is not None:
@@ -584,7 +588,9 @@ def download_shared(game: pathlib.Path, repo: str, uploaded: list[str] | None = 
             at = ffscan.summary_time(line, scope)
             if at is not None and at not in times:
                 times.add(at)
-                texts.append(line)
+                downloaded += 1
+                if not ffscan.covered_by_official(line, cover):
+                    texts.append(line)
         if report is not None:
             own = sum(1 for at in times if f"{scope}@{at}" in mine)
             report[scope] = {"scans": len(times), "own": own, "latest": max(times, default=None), **extra}
@@ -598,7 +604,7 @@ def download_shared(game: pathlib.Path, repo: str, uploaded: list[str] | None = 
     tmp.write_text(ffscan.lua_data_file(texts, time.time(), uploaded, for_addon or None, LATEST.get(str(game))),
                    encoding="utf-8")
     shutil.move(str(tmp), str(folder / "Data.lua"))
-    return len(texts)
+    return downloaded
 
 
 # Addon updates

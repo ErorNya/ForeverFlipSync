@@ -577,6 +577,42 @@ def price_file(texts, covered, sales, revisions=True):
     return "\n".join(lines) + "\n"
 
 
+OFFICIAL_DATA = pathlib.Path("Interface/AddOns/ForeverFlip_Official/Data.lua")
+
+
+def official_cover(game) -> dict[str, int]:
+    """{scope: time} of the site price pack installed in this game (its `covered` table).
+
+    The pack's loader drops every community scan of such a house up to an hour past that time
+    (PRICE_REPLACE), so ForeverFlip_Shared need not carry them. Empty when the pack is missing or a
+    character has it disabled in the AddOns list: then the community scans are all the addon gets."""
+    game = pathlib.Path(game)
+    try:
+        with (game / OFFICIAL_DATA).open(encoding="utf-8", errors="replace") as source:
+            head = source.read(20_000)
+    except OSError:
+        return {}
+    block = re.search(r"\nlocal covered = \{\n(.*?)\n\}\nshared\.official = covered\n", head, re.S)
+    if not block:
+        return {}
+    for listing in (game / "WTF" / "Account").glob("**/AddOns.txt"):
+        try:
+            if re.search(r"^ForeverFlip_Official: disabled\s*$", listing.read_text(encoding="utf-8", errors="replace"),
+                         re.M):
+                return {}
+        except OSError:
+            return {}
+    return {scope: int(at) for scope, at in re.findall(r'^    \["([^"\\]+)"\] = (\d+),$', block[1], re.M)}
+
+
+def covered_by_official(line: str, cover: dict[str, int]) -> bool:
+    """The addon would drop this community scan at load: the site pack covers its house (PRICE_REPLACE)."""
+    match = re.match(r"FF\d+\|([^|]+)\|([0-9a-zA-Z]+)\|", line)
+    if not match or match[1] not in cover:
+        return False
+    return int(match[2], 36) <= cover[match[1]] + 3600
+
+
 PRICE_SCOPE = re.compile(r"(US|EU|KR|TW) (PvP|Normal|Hardcore|Roleplay|Roleplay PvP)-(Alliance|Horde|Neutral)")
 PRICE_KEY = r"(?:[ci]:[1-9][0-9]{0,8}|g:[1-9][0-9]{0,8}:#[0-9]{1,9})"
 PRICE_ROW = re.compile(PRICE_KEY + r",[0-9a-z]{1,10},[0-9a-z]{1,10},[0-9a-z]{1,8}")

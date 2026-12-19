@@ -123,6 +123,35 @@ class DownloadReportTests(unittest.TestCase):
         self.assertEqual(report['Empty-Alliance'], {'scans': 0, 'own': 0, 'latest': None})
         self.assertEqual(report['Realm-Horde'], {'scans': 2, 'own': 1, 'latest': other})
 
+    def shared_after(self, official_at, disabled=False):
+        old, new = 1_700_000_000, 1_700_010_000
+        body = '\n'.join([ffscan.encode_summary('Realm-Horde', old, {'1': (10, 9, 2)}),
+                          ffscan.encode_summary('Realm-Horde', new, {'1': (12, 9, 2)})])
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(helper, 'my_scopes', return_value={'Realm-Horde'}), \
+                patch.object(helper.urllib.request, 'urlopen', lambda req, timeout=None: Answer(body.encode())):
+            game = pathlib.Path(tmp)
+            if official_at:
+                pack = game / ffscan.OFFICIAL_DATA
+                pack.parent.mkdir(parents=True)
+                pack.write_text(ffscan.price_file([], {'Realm-Horde': official_at}, {}), encoding='utf-8')
+            if disabled:
+                listing = game / 'WTF/Account/A/Realm/Char/AddOns.txt'
+                listing.parent.mkdir(parents=True)
+                listing.write_text('ForeverFlip_Shared: enabled\nForeverFlip_Official: disabled\n', encoding='utf-8')
+            count = helper.download_shared(game, 'o/r', [])
+            data = (game / 'Interface/AddOns/ForeverFlip_Shared/Data.lua').read_text(encoding='utf-8')
+        return count, [at for at in (old, new) if f'|{ffscan.enc36(at)}|' in data]
+
+    def test_scans_the_site_pack_already_covers_are_not_written(self):
+        # The pack's loader drops them before the addon reads them (ffscan.PRICE_REPLACE).
+        self.assertEqual(self.shared_after(1_700_000_000), (2, [1_700_010_000]))
+        self.assertEqual(self.shared_after(1_700_010_000 - 3600), (2, []))
+
+    def test_without_a_working_site_pack_every_scan_is_written(self):
+        self.assertEqual(self.shared_after(None), (2, [1_700_000_000, 1_700_010_000]))
+        self.assertEqual(self.shared_after(1_700_010_000, disabled=True), (2, [1_700_000_000, 1_700_010_000]))
+
 
 class RenamedRepositoryTests(unittest.TestCase):
     def redirected(self, location):
