@@ -1103,6 +1103,9 @@ class SyncWindow:
         self.next_check = 0.0
         self.account = None  # (login, source) once signed in to GitHub
         self.login_running = self.login_cancel = False
+        # Why the last GitHub sign-in failed, shown beside Not signed in: it was only in the log, and a
+        # player saw the status go back without a reason.
+        self.login_failure = ''
         self.account_text = tk.StringVar(value='Checking the GitHub sign-in…')
         self.site_running = self.site_cancel = False
         self.site_text = tk.StringVar(value='')
@@ -2075,7 +2078,8 @@ class SyncWindow:
         if self.account and not self.login_running:
             self.account_text.set(f'{self.account[0]}{SOURCES.get(self.account[1], "")}')
         elif not self.login_running:
-            self.account_text.set('Not signed in')
+            failure = getattr(self, 'login_failure', '')
+            self.account_text.set(f'Not signed in: {failure}' if failure else 'Not signed in')
 
     def check_account(self):
         def work():
@@ -2109,7 +2113,7 @@ class SyncWindow:
             messagebox.showinfo('Sign in with GitHub', 'Signing in from the helper is not set up in this build yet.',
                                 parent=self.root)
             return
-        self.login_running, self.login_cancel = True, False
+        self.login_running, self.login_cancel, self.login_failure = True, False, ''
         self.account_text.set('Asking GitHub for a code…')
         self.refresh_share_state()
         agent = f'ForeverFlipSync/{self.core.VERSION}'
@@ -2580,6 +2584,8 @@ class SyncWindow:
                 self.start_sync(force=True)
         elif kind == 'login_error':
             self.core.log(f'Not signed in: {value}.')
+            # Cancel pressed by the player needs no reason.
+            self.login_failure = '' if getattr(self, 'login_cancel', False) else str(value)
             self.login_finished()
         elif kind in ('prices_done', 'prices_error'):
             self.set_busy(False)

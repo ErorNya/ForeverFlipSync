@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **A failed GitHub sign-in says why.** Data sources shows the reason beside Not signed in, such as no
+  connection to GitHub, instead of only in the log. Pressing Cancel still shows plain Not signed in.
 - **Get 7 day prices [Beta] installs a week of prices without an account.** The release build has no
   site sign-in: the button under Auction prices downloads the site's seven-day prices for your
   auction houses and keeps a newer copy already installed. Use /reload in game afterwards.

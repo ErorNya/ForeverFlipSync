@@ -58,6 +58,20 @@ class ReadyWindow(WindowCase):
             self.window.poll()
 
 
+class GitHubSignInTests(ReadyWindow):
+    def test_a_failed_sign_in_says_why_and_a_cancelled_one_does_not(self):
+        w = self.window
+        w.account = None
+        w.login_running = True
+        w.events.put(('login_error', 'no connection to GitHub (timed out)'))
+        self.pump()
+        self.assertEqual(w.account_text.get(), 'Not signed in: no connection to GitHub (timed out)')
+        w.login_running, w.login_cancel = True, True
+        w.events.put(('login_error', 'signing in was cancelled'))
+        self.pump()
+        self.assertEqual(w.account_text.get(), 'Not signed in')
+
+
 class TrayWindowTests(ReadyWindow):
     def setUp(self):
         # Exercise the emergency opt-out while the normal window keeps website controls enabled.
