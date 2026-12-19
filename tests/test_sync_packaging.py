@@ -16,6 +16,22 @@ from tools import build_sync_helper as build
 
 
 class BuildOutputTests(unittest.TestCase):
+    def test_release_check_requires_public_seven_day_build_without_site_account(self):
+        def simulate(args, **kwargs):
+            pathlib.Path(args[-1]).write_text(json.dumps(report), encoding="utf-8")
+        report = dict(ok=True, tls_verified=True, gui_checked=True, tray=True)
+        with patch.object(build.subprocess, "CREATE_NO_WINDOW", 0, create=True), \
+                patch.object(build.subprocess, "run", side_effect=simulate):
+            with self.assertRaisesRegex(RuntimeError, "edition"):
+                build.check_runtime("helper")
+            report.update(edition="public", site_history_days=7, site_account=False)
+            build.check_runtime("helper")
+            for field, value in (("edition", "full"), ("site_history_days", 30), ("site_account", True)):
+                with patch.dict(report, {field: value}), self.assertRaisesRegex(RuntimeError, "edition"):
+                    build.check_runtime("helper")
+            report.update(edition="full", site_history_days=30, site_account=True)
+            build.check_runtime("helper", "full")
+
     def test_default_output_keeps_private_and_public_builds_separate(self):
         self.assertEqual(build.build_output('public'), build.ROOT / 'dist')
         self.assertEqual(build.build_output('full'), build.ROOT / 'dist' / 'full')

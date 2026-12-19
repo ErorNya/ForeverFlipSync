@@ -23,7 +23,8 @@ class InstallerTests(unittest.TestCase):
             self.assertEqual(result.executable.read_bytes(), b'helper')
             marker = json.loads((destination / installer.PORTABLE_MARKER).read_text())
             self.assertEqual(marker['mode'], 'portable')
-            self.assertEqual(installer.portable_data_dir(result.executable), destination / 'data')
+            # Windows runners can spell the same TEMP directory as RUNNER~1 or runneradmin.
+            self.assertEqual(installer.portable_data_dir(result.executable), destination.resolve() / 'data')
             self.assertTrue((destination / 'data').is_dir())
             self.assertIsNone(result.uninstaller)
 

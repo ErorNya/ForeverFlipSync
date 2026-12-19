@@ -2,11 +2,27 @@
 
 ## Unreleased
 
+### Forever Flip 0x36 + Sync 0xAD
+
+- **Get up to seven days of site prices without an account.** The public download uses the same
+  weekly feed for the button, automatic downloads and `--site-prices`. It rejects extra days and
+  hourly history, even for the neutral auction house, and keeps the previous file if a check fails.
+  Restart WoW after the first installation of the price addon. Use `/reload` for later prices.
+- **Choose where Sync keeps your settings.** Portable keeps a data folder beside the executable.
+  Full installation uses your Windows profile. Both install the same edition.
+- **Follow downloads by auction house.** Sync shows progress and the last result, skips unchanged
+  prices and keeps newer snapshots. Get 7-day prices automatically has its own switch.
 - **A failed GitHub sign-in says why.** Data sources shows the reason beside Not signed in, such as no
   connection to GitHub, instead of only in the log. Pressing Cancel still shows plain Not signed in.
-- **Get 7 day prices [Beta] installs a week of prices without an account.** The release build has no
-  site sign-in: the button under Auction prices downloads the site's seven-day prices for your
-  auction houses and keeps a newer copy already installed. Use /reload in game afterwards.
+
+### Development
+
+- **The release check runs the packaged helper.** It checks for the public edition, a seven-day
+  price limit and disabled site account controls before accepting the executable.
+- **A portable install passes on Windows runners with short temporary paths.** The test compares
+  the resolved data folder with the expected location.
+- **The price reader recognises hourly profiles in existing linked packs.** Updating public prices
+  keeps a newer local snapshot even when it contains the site's two-week price profile.
 - **Advisor's Stock review gets the stock the site counts for your account.** A linked build writes it
   into Plans.lua with the plans, so purchases made on any character show there.
 - **Two builds.** `tools/build_sync_helper.py --edition full` builds the maintainer's Sync with the site

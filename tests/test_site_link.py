@@ -301,6 +301,31 @@ class Exchange(unittest.TestCase):
             with self.assertRaises(site_link.LinkError):
                 site_link.free_prices(game, "https://example.test", {alliance})
 
+    def test_public_download_accepts_seven_days_and_rejects_longer_or_hourly_history(self):
+        home, neutral = "EU Normal-Alliance", "EU Normal-Neutral"
+        days = "/".join(f"{i}.9.a.1.0" for i in range(7))
+        def feed(history):
+            return {"at": 120, "official": pack({home: 120, neutral: 120}, [
+                f"FF3|{home}|3c|c:1,a,9,1,{days}", f"FF3|{neutral}|3c|c:2,b,9,1,{history}"])}
+        data = self.game / "Interface/AddOns/ForeverFlip_Official/Data.lua"
+        session = helper.SyncSession(self.game, "o/r", {}, self.folder / "state.json", None, False)
+        with patch.object(helper.edition, "FULL", False), patch.object(site_link, "load_token") as token, \
+                patch.object(helper, "my_scopes", return_value={home}), \
+                patch.object(site_link, "_call", return_value=feed(days)) as call:
+            session.download_site_prices()
+            token.assert_not_called()
+            self.assertEqual(call.call_args.args[1], "/api/sync/free?region=eu&house=111")
+            original = data.read_bytes()
+            self.assertIn(days.encode(), original)
+            for extra in (days + "/7.9.a.1.0", "t.9.a.1.0", "07.9.a.1.0", "//0.a", "//fc.1.1.1"):
+                with self.subTest(extra=extra):
+                    call.return_value = feed(extra)
+                    # The same bytes may already have passed the linked build's checks.
+                    site_link._prices(call.return_value["official"])
+                    with self.assertRaisesRegex(site_link.LinkError, "seven days"):
+                        session.download_site_prices()
+                    self.assertEqual(data.read_bytes(), original)
+
     def test_public_download_reopens_with_the_installed_totals_and_skips_identical_writes(self):
         state_file = self.folder / "state.json"
         home, neutral = "EU Normal-Alliance", "EU Normal-Neutral"
@@ -363,11 +388,13 @@ class Exchange(unittest.TestCase):
 
     def test_public_download_preserves_hourly_history_at_the_same_time(self):
         home = "EU Normal-Alliance"
-        hourly = pack({home: 120}, [f"FF3|{home}|3c|c:1,a,9,1,//0.a"])
+        profile = "hp.e" + ".rs" * 24
+        hourly = pack({home: 120}, [f"FF3|{home}|3c|c:1,a,9,1,t.9.a.1.0//fc.1.1.1/{profile}/sh.0.1/0.a"])
         weekly = pack({home: 120}, [f"FF3|{home}|3c|c:1,a,9,1,"])
         site_link.write_official(self.game, [ffscan.read_price_pack(hourly)])
-        with patch.object(site_link, "_call", return_value={"official": weekly, "at": 120}):
+        with patch.object(site_link, "_call", return_value={"official": weekly, "at": 120}) as request:
             site_link.free_prices(self.game, "https://example.test", {home})
+            self.assertNotIn("digest", request.call_args.args[1])
         self.assertEqual((self.game / "Interface/AddOns/ForeverFlip_Official/Data.lua").read_text(), hourly)
 
     def test_public_factions_download_together_before_requesting_missing_neutral_prices(self):
@@ -803,6 +830,7 @@ class Exchange(unittest.TestCase):
                         "//fc.1.1.1", "//sh.0.1"):
             self.assertIn(scope, ffscan.read_price_pack(build("c:1,a,9,1," + history)))
         for invalid in ("//o.a", "//1.0", "0.9.a.1.0//", "//1.a/1.b", "//1.a/0.a", "//0.zzzzzzzzzz",
+                        "//hp.e" + ".rs" * 23, "//hp.f" + ".rs" * 24, "//hp.e" + ".zzz" * 24,
                         "//1.a//2.b", "u.1.1.1.1", "0.a.9.1.0/", "//fc.1.1.0", "//fc.1.zzzz.1",
                         "//fc.zzzzzzzzz.1.1", "//fc.1.1.1/fc.1.1.1", "//0.a/fc.1.1.1", "//sh.o.1",
                         "//sh.0.0", "//sh.1.1/sh.1.2", "//sh.1.1/sh.0.1", "//0.a/sh.1.2"):

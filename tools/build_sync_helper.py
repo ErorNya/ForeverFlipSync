@@ -59,7 +59,7 @@ def version_resource(version):
         vi.StringFileInfo([table]), vi.VarFileInfo([vi.VarStruct('Translation', [1033, 1200])])])
 
 
-def check_runtime(executable):
+def check_runtime(executable, expected_edition='public'):
     with tempfile.TemporaryDirectory(prefix='ff-helper-check-') as folder:
         report = pathlib.Path(folder)/'runtime.json'
         subprocess.run([str(executable), '--self-test', '--self-test-report', str(report)],
@@ -67,6 +67,9 @@ def check_runtime(executable):
         result = json.loads(report.read_text(encoding='utf-8'))
         if not all(result.get(field) is True for field in ('ok', 'tls_verified', 'gui_checked', 'tray')):
             raise RuntimeError(f'Packaged helper runtime failed: {result}')
+        if result.get('edition') != expected_edition or (expected_edition == 'public' and
+                (result.get('site_history_days') != 7 or result.get('site_account') is not False)):
+            raise RuntimeError(f'Unexpected Sync edition or site access for {expected_edition}: {result}')
 
 
 def main():
@@ -117,7 +120,7 @@ def main():
     if embedded is None or embedded.toRaw() != version.toRaw():
         raise RuntimeError(f'Missing or changed Windows version resource in {executable.name}')
     verify_licenses(executable, notices)
-    check_runtime(executable)
+    check_runtime(executable, args.edition)
     print(f'Built {executable} ({args.edition}). Verified {len(notices)} notices, frozen TLS, Tk and tray support.')
 
 

@@ -65,7 +65,7 @@ import installer  # noqa: E402
 import edition  # noqa: E402
 
 # The release this helper ships with; `devflow.py release` writes it with the addon's version.
-VERSION = "3.6.0-beta.4"
+VERSION = "3.6.0"
 DEFAULT_REPO = "ErorNya/ForeverFlip-Data"
 ADDON_REPO = "ErorNya/ForeverFlip"
 UPDATE_EVERY = 6 * 3600  # how often new addon releases are looked for
@@ -931,6 +931,8 @@ class SyncSession:
         return reason
 
     def download_site_prices(self, progress=None):
+        if not edition.FULL:
+            return self.download_free_prices(progress)
         folder = config_dir()
         token = site_link.load_token(folder)
         if not token:
@@ -1137,6 +1139,9 @@ def runtime_check(check_gui=True, check_network=False):
             response.read()
     import tray
     return {'ok': True, 'tls_verified': True, 'gui_checked': check_gui, 'network_checked': check_network,
+            'edition': 'full' if edition.FULL else 'public',
+            'site_history_days': ffscan.HISTORY_DAYS if edition.FULL else ffscan.PUBLIC_DAYS,
+            'site_account': sync_gui.WEBSITE_CONTROLS_ENABLED if check_gui else None,
             'tray': tray.available()}
 
 
@@ -1268,7 +1273,7 @@ def _main(args, instance=None) -> int:
     if args.site_prices:
         try:
             session = SyncSession(game, repo, state, state_path, None, False, config, download_only=True)
-            log(session.download_site_prices() if edition.FULL else session.download_free_prices())
+            log(session.download_site_prices())
             return 0
         except (site_link.LinkError, HTTPException, OSError, ValueError) as exc:
             log(f"Site prices: {exc}")

@@ -443,7 +443,8 @@ def free_prices(game: pathlib.Path, site: str, scopes: set[str], agent: str = "F
         progress(f"Downloading {scope} prices…")
         allowed = {scope, scope.rsplit("-", 1)[0] + "-Neutral"}
         params = {"region": region, "house": house}
-        prior = {name: installed[name] for name in sorted(allowed) if name in installed}
+        prior = {name: installed[name] for name in sorted(allowed)
+                 if name in installed and ffscan.public_history(installed[name][1])}
         if scope in prior:
             # Only validated rows of this public market enter the comparison.
             params["digest"] = hashlib.sha256(merged_prices([prior]).encode()).hexdigest()
@@ -464,6 +465,8 @@ def free_prices(game: pathlib.Path, site: str, scopes: set[str], agent: str = "F
             pack = prior
         else:
             pack = _prices(feed.get("official"), allowed)
+            if any(not ffscan.public_history(row[1]) for row in pack.values()):
+                raise LinkError("The public price pack must contain at most seven days of daily prices")
         if scope not in pack:
             raise LinkError("The site price pack is missing the requested auction house")
         newest = max(row[0] for row in pack.values())

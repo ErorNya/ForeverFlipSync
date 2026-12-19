@@ -581,10 +581,12 @@ PRICE_SCOPE = re.compile(r"(US|EU|KR|TW) (PvP|Normal|Hardcore|Roleplay|Roleplay 
 PRICE_KEY = r"(?:[ci]:[1-9][0-9]{0,8}|g:[1-9][0-9]{0,8}:#[0-9]{1,9})"
 PRICE_ROW = re.compile(PRICE_KEY + r",[0-9a-z]{1,10},[0-9a-z]{1,10},[0-9a-z]{1,8}")
 HISTORY_DAYS = 30
+PUBLIC_DAYS = 7
 HISTORY_HOURS = 24
 PRICE_DAY = re.compile(r"[0-9a-z]{1,2}(?:\.[0-9a-z]{1,10}){4}")
 PRICE_HOUR = re.compile(r"[0-9a-z]{1,2}\.[0-9a-z]{1,10}")
 PRICE_FORECAST = re.compile(r"fc\.([0-9a-z]{1,9})\.([0-9a-z]{1,4})\.([0-9a-z]{1,5})")
+PRICE_PROFILE = re.compile(r"hp\.[0-9a-z]{1,2}(?:\.[0-9a-z]{1,3}){24}")
 PRICE_SOLD = re.compile(r"sh\.([0-9a-z]{1,2})\.([0-9a-z]{1,6})")
 PRICE_SALES = re.compile(PRICE_KEY + r",[0-9a-z]{1,8},[0-9a-z]{1,4}")
 PRICE_LIMIT = 48 * 1024 * 1024
@@ -602,7 +604,7 @@ def _ordered_history(length, fields, prefix=""):
 _SHORT_PRICE = r"[1-9a-z][0-9a-z]{0,6}"
 _SHORT_COUNT = r"[0-9a-z]{1,5}"
 _DAY_FIELDS = rf"{_SHORT_PRICE}\.{_SHORT_PRICE}\.{_SHORT_COUNT}\.{_SHORT_COUNT}"
-_DAY_SERIES = {n: re.compile(_ordered_history(n, _DAY_FIELDS)) for n in (7, HISTORY_DAYS)}
+_DAY_SERIES = {n: re.compile(_ordered_history(n, _DAY_FIELDS)) for n in (PUBLIC_DAYS, HISTORY_DAYS)}
 _HOUR_SERIES = re.compile(_ordered_history(HISTORY_HOURS, r"[1-9a-z][0-9a-z]{0,4}", r"sh\.") +
                           _ordered_history(HISTORY_HOURS, _SHORT_PRICE))
 
@@ -626,13 +628,13 @@ def _price_values(data, history, version):
         return True
     # FF3 appends optional hourly prices after "//". A missing observation stays a gap.
     # Bound the record before splitting it, even for an untrusted cached download.
-    if len(history) > HISTORY_DAYS * 47 + 26 + HISTORY_HOURS * 27:
+    if len(history) > HISTORY_DAYS * 47 + 26 + 102 + HISTORY_HOURS * 27:
         return False
     days, sep, hours = history.partition("//")
     if sep and (version != "FF3" or not hours):
         return False
     last = -1
-    day_limit = HISTORY_DAYS if version == "FF3" else 7
+    day_limit = HISTORY_DAYS if version == "FF3" else PUBLIC_DAYS
     if days and _DAY_SERIES[day_limit].fullmatch(days + "/"):
         days = ""
     for day in days.split("/") if days else ():
@@ -649,6 +651,14 @@ def _price_values(data, history, version):
             return False
         rate, chance, watched = (int(field, 36) for field in forecast.groups())
         if not (rate <= 10**13 and chance <= 10**6 and 0 < watched <= 10**7):
+            return False
+    # A local install may already contain the site's two-week profile of prices by UTC hour.
+    if hours.startswith("hp."):
+        first, slash, hours = hours.partition("/")
+        if not PRICE_PROFILE.fullmatch(first) or (slash and not hours):
+            return False
+        _, days, *factors = first.split(".")
+        if not 5 <= int(days, 36) <= 14 or any(int(f, 36) > 9999 for f in factors):
             return False
     if not hours or _HOUR_SERIES.fullmatch(hours + "/"):
         return True
@@ -670,6 +680,19 @@ def _price_values(data, history, version):
         if not (last < offset < HISTORY_HOURS and 0 < int(value, 36) <= 10**12):
             return False
         last = offset
+    return True
+
+
+def public_history(scan: str) -> bool:
+    """A validated FF3 row orders its daily records by age, youngest first."""
+    if "//" in scan:
+        return False
+    if not scan.startswith("FF3|"):
+        return True  # FF1 has no history and FF2 already limits each age to 0..6.
+    for row in scan.split("|", 3)[3].split(";"):
+        history = row.rpartition(",")[2]
+        if history and int(history.rpartition("/")[2].partition(".")[0], 36) >= PUBLIC_DAYS:
+            return False
     return True
 
 

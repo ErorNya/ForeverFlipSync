@@ -2,21 +2,22 @@
 
 [GNU GPL version 3 only](LICENSE) · [Earlier MIT and third-party terms](THIRD_PARTY_NOTICES.md)
 
-**Testing 0xADb2 with Forever Flip 0x36b2** (both 3.6.0-beta.2). Close the game and exit
-Sync from the tray. Back up the addon folders, saved variables and Sync profile before
-replacing the executable. Use only one copy of Sync. Check the selected game folder,
-update channel and sharing choices before the first sync. Start the game afresh and
-confirm 0x36b2 with `/ff diag`. To test the private journal, link a test account and
-verify that two passes over the same save show the same totals.
+## Forever Flip 0x36 + Sync 0xAD
 
-**Upgrading from ForeverFlip 3.5.0-beta.1?** In Sync, enable **Beta versions**, update the
-addon and restart WoW so it
-loads the current addon files. A local build with the same version number needs a
-manual replacement, since the updater only offers newer releases.
+The [addon](https://github.com/ErorNya/ForeverFlip) and its Windows helper share version `3.6.0`.
+The public download gets **up to seven days of site prices** without an
+account. Only GitHub scan sharing needs a sign-in. There is no site sign-in, private journal or
+listing upload, plan download or 30-day site feed in the public app.
 
-The Windows helper that runs next to the game for the [Forever Flip](https://github.com/ErorNya/ForeverFlip)
-addon, and the aggregator that builds the community price summaries. The game gives addons no network
-access, so this program does the network part:
+1. Exit WoW and quit Sync from the tray. Back up your addon, SavedVariables and Sync profile.
+2. Update `ForeverFlipSync.exe` first. Use the same [release](https://github.com/ErorNya/ForeverFlip/releases)
+   for both files. Leave **Beta versions** off for stable updates.
+3. Check **Game** and install the addon. Start WoW again and check `/ff diag` for `3.6.0`.
+4. Log in with your character and use `/reload`. In Sync, click **Auction prices → Get 7 day
+   prices [Beta]**. Restart WoW when Sync first creates `ForeverFlip_Official`. Use `/reload`
+   for later price updates. The Beta label applies to the price button.
+
+## Public downloads and sharing
 
 - **GitHub uploads.** Under **Data sources → GitHub**, choose **Sign in** to enable
   **Share my full scans publicly**. Full auction house scans the addon kept are checked (complete, at most 7 days old, seal
@@ -31,6 +32,27 @@ access, so this program does the network part:
   saved price count, number of auction houses and newest snapshot, or the latest error. Sync keeps
   this result when you close the app. A site that supports the new check can confirm an unchanged
   price pack without sending its contents again. Older sites still send the whole pack.
+  The button, automatic checks and `ForeverFlipSync.exe --site-prices` all use `/api/sync/free`.
+  Today in UTC counts as one of the seven dates. A pack with older days or hourly records
+  fails validation before any file is replaced. Local history can span more than seven days.
+- **Choosing markets.** Both automatic and manual downloads check the character folders under
+  `_forever_/WTF/Account/<account>` against that account's Forever Flip saves. Log in with the addon
+  and use `/reload` to save a new character's region, mode and faction. Older saves can supply these
+  from auctions. Numeric directory names alone cannot determine a mode. Price requests include
+  the region and house ID and omit account IDs and character names. Sync includes the neutral
+  house of each detected region and mode even before the character visits it. It reuses the
+  neutral prices from either faction's pack and requests missing or stale prices separately.
+  The next automatic check also detects changes to character folders without uploading an
+  unchanged scan again. With no identified market, Sync leaves installed data alone.
+- **GitHub updates.** **Check now** checks the addon and Sync releases. **Auto-update addon**
+  applies only to the addon. Choose **Download** next to **Sync app** to update the helper.
+  **Beta versions** includes pre-releases.
+
+## Maintainer build only
+
+The following account features require the separate `full` build. Choosing **Full installation**
+in the public app only changes where it keeps files.
+
 - **Linked site prices.** In the account-enabled build, link the website under **Data sources** and choose **Get site prices**
   for an immediate download. **Get site prices automatically** is on by default and checks hourly when
   automatic sync is paused. Automatic sync also brings the latest site prices during its passes. Linked
@@ -44,15 +66,6 @@ access, so this program does the network part:
   before it permits a trade. During a first cold 30-day pack build, the window reports the auction
   house being downloaded and when the site is preparing its pack. Repeated polls reuse the server's
   cached pack metadata instead of reopening the price database.
-- **Choosing markets.** Both automatic and manual downloads check the character folders under
-  `_forever_/WTF/Account/<account>` against that account's Forever Flip saves. Log in with the addon
-  and use `/reload` to save a new character's region, mode and faction. Older saves can supply these
-  from auctions. Numeric directory names alone cannot determine a mode. Price requests include
-  the region and house ID and omit account IDs and character names. Sync includes the neutral
-  house of each detected region and mode even before the character visits it. It reuses the
-  neutral prices from either faction's pack and requests missing or stale prices separately.
-  The next automatic check also detects changes to character folders without uploading an
-  unchanged scan again. With no identified market, Sync leaves installed data alone.
 - **Linked site account.** Use **Sign in** under **Data sources → Website** to link the helper.
   Linked accounts receive plans and official price packs and upload their private
   journal. Overlapping packs keep the latest scan and its
@@ -79,11 +92,10 @@ access, so this program does the network part:
   removes active rows on the site. Re-enabling it refreshes saved listings once, even if Sync was
   offline for both changes and the game file is unchanged. Private listings, character names, Auctionator prices and
   TSM data never enter the community repository.
-- **GitHub updates.** **Check now** checks the addon and Sync releases. **Auto-update addon**
-  applies only to the addon. Choose **Download** next to **Sync app** to update the helper.
-  **Beta versions** includes pre-releases.
 
-Select your installation under **Game** and choose **Sync now** for a pass across both sources.
+## Using Sync
+
+Select your installation under **Game** and choose **Sync now** to refresh community scans.
 **Settings** controls automatic sync, automatic site prices, closing to the tray and starting with Windows.
 Sync now uses the current light or dark design. Older saved Classic appearance values are
 ignored, so they cannot bring back the removed layout.
@@ -168,6 +180,8 @@ python -m unittest discover -s tests -p "test_*.py"
 python -m pyflakes (Get-ChildItem *.py) tests tools
 ```
 
+Running from source defaults to the maintainer build. Set `FF_SYNC_EDITION=public` to test the
+player edition from source. The packaged app reads its bundled edition even if this variable is set.
 Run `python foreverflip_sync.py` for the window. Use `--once` for one pass or `--console --upload`
 for continuous sharing. For a single pass without uploading scans, private journal entries or listings,
 run `python foreverflip_sync.py --once --download-only`. A linked account still receives prices
@@ -196,12 +210,14 @@ python tools/build_sync_helper.py --edition public --output dist
 
 Omitting `--output` keeps the same separation: `public` goes to `dist`, while `full` goes to
 `dist/full`. The build checks the Windows version resource, bundled licenses and offline self-test.
+The release check requires `edition=public`, `site_history_days=7` and `site_account=false` in
+the packaged app's `--self-test --self-test-report runtime.json` output.
 In Windows Explorer, open Properties and select Details to see the release version
 and Sync name under Product version. A beta also carries the Windows prerelease flag.
 
 Sync reads `FF_GITHUB_TOKEN`, `FF_GAME`, `FF_SITE` and `FF_SYNC_THEME` (`dark` or `light`) from the
-environment. Earlier variable names still work as fallbacks. Website controls and automatic site
-price downloads are enabled by default. Set `FF_WEBSITE_CONTROLS=0` only to hide them temporarily.
+environment. In the maintainer build, `FF_WEBSITE_CONTROLS=0` hides the site account controls.
+The public app always keeps them off.
 
 Do not tag or release from here: `python tools/devflow.py release` in the addon writes the version into
 `foreverflip_sync.py`, commits and tags both repositories, and pushes this one first.
