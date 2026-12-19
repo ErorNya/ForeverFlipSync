@@ -2,8 +2,12 @@
 
 ## Unreleased
 
-### Forever Flip 0x36 + Sync 0xAD
+## [3.6.0](https://github.com/ErorNya/ForeverFlip/releases/tag/v3.6.0) - 2026-12-19
 
+**Forever Flip 0x36 + Sync 0xAD**
+
+- **Check the download before running Sync.** The 0xAD executable is unsigned. Compare its
+  SHA-256 with the digest beside `ForeverFlipSync.exe` on the release page.
 - **Get up to seven days of site prices without an account.** The public download uses the same
   weekly feed for the button, automatic downloads and `--site-prices`. It rejects extra days and
   hourly history, even for the neutral auction house, and keeps the previous file if a check fails.
