@@ -1,0 +1,14 @@
+# One checkout is used from Windows and Linux: text is LF in the working tree on both, so neither
+# system sees the other's files as changed (Git for Windows with core.autocrlf wrote CRLF).
+* text=auto eol=lf
+*.py text eol=lf
+*.md text eol=lf
+*.txt text eol=lf
+*.json text eol=lf
+*.yml text eol=lf
+*.svg text eol=lf
+*.ps1 text eol=lf
+LICENSE text eol=lf
+.githooks/* text eol=lf
+*.png binary
+*.ico binary

@@ -373,7 +373,10 @@ local scope = F.Engine.scope()
         assert(info.own == 3 and info.restored == 3 and info.merged == 0, 'three own scans back')
         local h = F.Data.market(F.db, scope).history['i:2589']
         assert(h and #h.days == 3, 'three days of prices')
-        for _, d in ipairs(h.days) do assert(d.lm and not d.cm, 'own prices, no community ones') end
+        -- A day with one source is saved without its source pair (Util.dayLm reads it back).
+        for _, d in ipairs(h.days) do
+            assert(F.Util.dayLm(d) and not F.Util.dayShared(d), 'own prices, no community ones')
+        end
         assert(h.shared == nil, 'no community scan')
         local ref = F.Market.marketReference(h, now)
         assert(ref.combined.n == 3 and ref.community.n == 0, 'the 14-day median has three days')

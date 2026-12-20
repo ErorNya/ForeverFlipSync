@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Development
+
+- **Sync is developed on Windows and Linux from the same checkout.** `.gitattributes` keeps text
+  files LF on both systems; before it, a Windows checkout wrote CRLF and Linux saw 17 files as
+  changed. `python tools/check.py` runs pyflakes and the tests the same way on both, and
+  `.githooks/pre-commit` runs it before each commit (`git config core.hooksPath .githooks`).
+- **The test of own uploaded scans reads the day's source through `Util.dayLm`,** because the addon
+  saves a day with one source without its source pair.
+
 ## [3.6.0](https://github.com/ErorNya/ForeverFlip/releases/tag/v3.6.0) - 2026-12-19
 
 **Forever Flip 0x36 + Sync 0xAD**

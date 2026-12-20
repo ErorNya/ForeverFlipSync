@@ -209,15 +209,30 @@ The tests run the addon's own Lua (through lupa) to check that what Python write
 they need the addon checkout. Clone it beside this repository as `..\addon`, or set `FF_ADDON` to its
 folder.
 
-```powershell
+Sync is developed on Windows and Linux from the same checkout, even the same folder on a shared
+disk. `.gitattributes` keeps every text file LF on both systems, so neither sees the other's files
+as changed. The same commands work in PowerShell and Bash:
+
+```sh
 python -m pip install -r requirements-dev.txt
-python -m unittest discover -s tests -p "test_*.py"
-python -m pyflakes (Get-ChildItem *.py) tests tools
+python tools/check.py            # pyflakes, then every test
+python tools/check.py pipeline   # pyflakes, then tests/test_*pipeline*.py
 ```
+
+`git config core.hooksPath .githooks` runs `tools/check.py` before each commit on both systems. The
+hook uses `FF_SYNC_PYTHON` when set, then the workspace's `..\.tools\python\Scripts\python.exe`, then
+`python3` or `python`, whichever has lupa and pyflakes. On Linux the tests that need Tk run under
+a desktop session or `xvfb-run -a`, as CI does. Five tests need the Windows build tools (PyInstaller,
+the version resource, one-copy start) and are skipped elsewhere: run them on Windows or in CI before a
+release.
 
 Running from source defaults to the maintainer build. Set `FF_SYNC_EDITION=public` to test the
 player edition from source. The packaged app reads its bundled edition even if this variable is set.
-Run `python foreverflip_sync.py` for the window. Use `--once` for one pass or `--console --upload`
+Run `python foreverflip_sync.py` for the window; on Linux add `--gui`, because without it the app
+keeps syncing in the console there. On Linux Sync keeps its settings in `~/.config`, finds the game through
+`FF_GAME` or the folder chosen in the window, and has no tray icon or start with the system: those
+and the build stay Windows-only. `python foreverflip_sync.py --self-test` checks the window and TLS
+offline on either system. Use `--once` for one pass or `--console --upload`
 for continuous sharing. For a single pass without uploading scans, private journal entries or listings,
 run `python foreverflip_sync.py --once --download-only`. A linked account still receives prices
 and plans. The flag applies only to this run and preserves the saved sharing preference.
