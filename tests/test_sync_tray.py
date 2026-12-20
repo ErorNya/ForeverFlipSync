@@ -496,7 +496,8 @@ class TrayIconTests(unittest.TestCase):
         self.tray = tray
         self.fake = FakePystray()
         FakeImage.opened = []
-        patcher = patch.multiple(tray, pystray=self.fake, Image=FakeImage)
+        # The pystray icon of Windows; Linux has its own (test_sync_linux.py).
+        patcher = patch.multiple(tray, pystray=self.fake, Image=FakeImage, LINUX=False)
         patcher.start()
         self.addCleanup(patcher.stop)
         self.sent = []

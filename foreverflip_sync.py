@@ -1097,7 +1097,7 @@ def arguments(argv=None):
     mode.add_argument("--console", action="store_true", help="use console mode")
     parser.add_argument("--paused", action="store_true", help="open the window with automatic sync paused")
     parser.add_argument("--tray", action="store_true",
-                        help="start hidden in the tray (how Windows starts it at sign-in)")
+                        help="start hidden in the tray (how the system starts it at sign-in)")
     parser.add_argument("--update-addon", action="store_true", help="install a newer Forever Flip release, then exit")
     parser.add_argument("--beta", action="store_true", help="be a beta tester: include pre-releases (remembered)")
     parser.add_argument("--no-beta", action="store_true", help="stop getting pre-releases (remembered)")
@@ -1212,7 +1212,7 @@ def main(argv=None) -> int:
             log(json.dumps(result))
         return 0 if result['ok'] else 1
     window = (not (args.site_prices or args.once or args.console or args.update_addon or args.login or args.logout)
-              and (args.gui or os.name == "nt"))
+              and (args.gui or args.tray or os.name == "nt"))
     if window or args.login or args.logout:
         return _main(args)  # the window takes the lock itself; signing in or out writes no state
     # A console run shares config.json and the state with the window: two copies uploaded every scan
@@ -1260,7 +1260,7 @@ def _main(args, instance=None) -> int:
         log("Signed out: the helper's GitHub sign-in was removed. To revoke it on GitHub too, see "
             "Settings > Applications > Authorized GitHub Apps.")
         return 0
-    if not args.site_prices and not args.once and not args.console and (args.gui or os.name == "nt"):
+    if not args.site_prices and not args.once and not args.console and (args.gui or args.tray or os.name == "nt"):
         import sync_gui
         return sync_gui.launch(args, config, folder, sys.modules[__name__])
     try:

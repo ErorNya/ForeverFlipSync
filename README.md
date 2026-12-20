@@ -229,10 +229,12 @@ release.
 Running from source defaults to the maintainer build. Set `FF_SYNC_EDITION=public` to test the
 player edition from source. The packaged app reads its bundled edition even if this variable is set.
 Run `python foreverflip_sync.py` for the window; on Linux add `--gui`, because without it the app
-keeps syncing in the console there. On Linux Sync keeps its settings in `~/.config`, finds the game through
-`FF_GAME` or the folder chosen in the window, and has no tray icon or start with the system: those
-and the build stay Windows-only. `python foreverflip_sync.py --self-test` checks the window and TLS
-offline on either system. Use `--once` for one pass or `--console --upload`
+keeps syncing in the console there. On Linux Sync keeps its settings in `~/.config/ForeverFlipSync`
+and finds the game through `FF_GAME` or the folder chosen in the window. Keep in tray on close and
+Start in tray at login work there too: the icon is a StatusNotifierItem over D-Bus (`sni_tray.py`,
+through jeepney), which KDE Plasma, Xfce, Cinnamon and GNOME with the AppIndicator extension show, and
+the start at login is `~/.config/autostart/forever-flip-sync.desktop`. The build stays Windows-only.
+`python foreverflip_sync.py --self-test` checks the window and TLS offline on either system. Use `--once` for one pass or `--console --upload`
 for continuous sharing. For a single pass without uploading scans, private journal entries or listings,
 run `python foreverflip_sync.py --once --download-only`. A linked account still receives prices
 and plans. The flag applies only to this run and preserves the saved sharing preference.

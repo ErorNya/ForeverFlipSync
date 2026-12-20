@@ -4,6 +4,13 @@
 
 ### Development
 
+- **Keep in tray on close and Start in tray at login work on Linux.** The tray icon is a
+  StatusNotifierItem over D-Bus (`sni_tray.py`, plain Python through jeepney), shown by KDE Plasma and
+  the other desktops that follow the protocol; a left click opens the window and its menu has the same
+  entries as on Windows. Start in tray at login writes `~/.config/autostart/forever-flip-sync.desktop`,
+  which starts this Python and script in the same edition. A second start on Linux shows the running
+  window instead of syncing twice (`single_instance.py`, a socket only one copy can hold).
+
 - **Sync is developed on Windows and Linux from the same checkout.** `.gitattributes` keeps text
   files LF on both systems; before it, a Windows checkout wrote CRLF and Linux saw 17 files as
   changed. `python tools/check.py` runs pyflakes and the tests the same way on both, and

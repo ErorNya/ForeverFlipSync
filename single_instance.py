@@ -1,9 +1,16 @@
 """Only one Forever Flip Sync runs at a time: two copies shared the state file and uploaded every scan
-twice. A second start asks the running one to show its window, and ends."""
+twice. A second start asks the running one to show its window, and ends.
+
+Windows: a named mutex and an event. Linux: a datagram socket in the abstract namespace, named for the
+user. Only one process can bind the name, the system frees it when that process ends however it ends,
+and a second start sends it one datagram to ask for the window."""
 
 from __future__ import annotations
 
+import errno
 import os
+import socket
+import sys
 
 # Keep the mutex shared with installed copies, which may still be running during an update.
 NAME = "ForeverFlipSync"
@@ -15,6 +22,10 @@ class Instance:
 
     def __init__(self, name: str = NAME):
         self.first, self.mutex, self.event, self.kernel = True, None, None, None
+        self.sock, self.address = None, None
+        if sys.platform.startswith("linux"):
+            self._linux(name)
+            return
         if os.name != "nt":
             return
         import ctypes
@@ -31,14 +42,40 @@ class Instance:
         self.first = ctypes.get_last_error() != ALREADY_EXISTS
         self.event = kernel.CreateEventW(None, False, False, f"Local\\{name}.show")  # auto-reset
 
+    def _linux(self, name: str) -> None:
+        self.address = f"\0{name}-{os.getuid()}"
+        try:
+            self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+            self.sock.setblocking(False)
+            self.sock.bind(self.address)
+        except OSError as error:
+            # Bound by the running copy. Any other failure (no AF_UNIX) leaves this one running alone.
+            self.first = error.errno != errno.EADDRINUSE
+
     def ask_to_show(self) -> None:
         if self.event:
             self.kernel.SetEvent(self.event)
+        if self.sock is not None and not self.first:
+            try:
+                self.sock.sendto(b"show", self.address)
+            except OSError:  # the first copy has just ended
+                pass
 
     def asked(self) -> bool:
+        if self.sock is not None and self.first:
+            seen = False
+            while True:
+                try:
+                    self.sock.recv(16)
+                    seen = True
+                except OSError:  # nothing more waiting
+                    return seen
         return bool(self.event) and self.kernel.WaitForSingleObject(self.event, 0) == 0
 
     def close(self) -> None:
+        if self.sock is not None:
+            self.sock.close()
+            self.sock = None
         for handle in (self.mutex, self.event):
             if handle:
                 self.kernel.CloseHandle(handle)

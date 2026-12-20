@@ -1364,10 +1364,10 @@ class SyncWindow:
         checks = settings.checks()
         self.auto_button = Switch(checks, 'Sync automatically', self.auto, self.options_changed, f['switch'], s)
         self.tray_button = Switch(checks, 'Keep in tray on close', self.tray_on, self.tray_changed, f['switch'], s)
-        # Start with Windows: the registry entry is the setting (autostart), so it is read, not saved.
+        # Start at sign-in: the system's own entry is the setting (autostart), so it is read, not saved.
         self.autostart_on = getattr(self, 'autostart_on', None) or tk.BooleanVar(
             value=not self.portable and autostart.enabled())
-        self.autostart_button = Switch(checks, 'Start in tray with Windows', self.autostart_on,
+        self.autostart_button = Switch(checks, autostart.LABEL, self.autostart_on,
                                        self.autostart_changed, f['switch'], s)
         auto_prices_label = 'Get site prices automatically' if WEBSITE_CONTROLS_ENABLED else 'Get 7-day prices automatically'
         self.site_auto_button = Switch(checks, auto_prices_label, self.site_auto,
@@ -2275,24 +2275,24 @@ class SyncWindow:
         try:
             if self.autostart_on.get():
                 autostart.enable()
-                self.core.log('Forever Flip Sync starts with Windows, hidden in the tray.')
+                self.core.log(f'Forever Flip Sync starts {autostart.WHEN}, hidden in the tray.')
                 if not self.tray_on.get() and tray.available():
                     # started in the tray, closing the window must keep it there
                     self.tray_on.set(True)
                     self.tray_changed()
             else:
                 autostart.disable()
-                self.core.log('Forever Flip Sync no longer starts with Windows.')
+                self.core.log(f'Forever Flip Sync no longer starts {autostart.WHEN}.')
         except OSError as error:
-            self.status.set(f'Could not change starting with Windows: {error}')
+            self.status.set(f'Could not change starting {autostart.WHEN}: {error}')
             self.tone('error')
         self.autostart_on.set(autostart.enabled())
 
     def start_hidden(self):
-        """Started by Windows at sign-in: only the tray icon shows; without one, a minimized window."""
+        """Started at sign-in: only the tray icon shows; without one, a minimized window."""
         if self.tray.show() is not False:
             self.root.withdraw()
-            self.core.log('Started with Windows: syncing in the tray (right-click its icon to open it).')
+            self.core.log(f'Started {autostart.WHEN}: syncing in the tray (right-click its icon to open it).')
         else:
             self.root.iconify()
 

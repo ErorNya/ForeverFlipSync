@@ -1,25 +1,69 @@
-"""Starting Forever Flip Sync with Windows: a value in the user's own Run key (HKCU, no admin rights),
-which starts the helper hidden in the tray. The key itself is the setting: what Windows will run is
-what the switch shows, also after the entry was removed in Task Manager's Startup tab."""
+"""Starting Forever Flip Sync at sign-in, hidden in the tray. On Windows: a value in the user's own Run
+key (HKCU, no admin rights). On Linux: an XDG autostart entry, ~/.config/autostart/forever-flip-sync.desktop,
+which KDE Plasma, GNOME, Xfce and the others read at login. The entry itself is the setting: what the
+system will run is what the switch shows, also after the entry was removed in Task Manager's Startup
+tab or the desktop's Autostart settings."""
 
 from __future__ import annotations
 
 import os
 import pathlib
+import re
 import subprocess
 import sys
 
+import edition
+
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 NAME = "ForeverFlipSync"
+DESKTOP_FILE = "forever-flip-sync.desktop"
 
 try:
     import winreg
 except ImportError:  # not Windows
     winreg = None
 
+LINUX = sys.platform.startswith("linux")
+# The switch and the log name the system's own moment.
+WHEN = "with Windows" if not LINUX else "at login"
+LABEL = f"Start in tray {WHEN}"
+
 
 def available() -> bool:
-    return winreg is not None and os.name == "nt"
+    return (winreg is not None and os.name == "nt") or (winreg is None and LINUX)
+
+
+def _desktop_entry(environ=os.environ) -> pathlib.Path:
+    base = environ.get("XDG_CONFIG_HOME") or str(pathlib.Path.home() / ".config")
+    return pathlib.Path(base) / "autostart" / DESKTOP_FILE
+
+
+def _quote(arg: str) -> str:
+    """One argument of a desktop entry's Exec line (the Desktop Entry Specification's quoting)."""
+    arg = arg.replace("%", "%%")
+    if re.fullmatch(r"[A-Za-z0-9_@%+=:,./-]+", arg):
+        return arg
+    quoted = re.sub(r'(["`$\\])', r"\\\1", arg)
+    return '"' + quoted.replace("\\", "\\\\") + '"'
+
+
+def linux_command(script=None) -> str:
+    """What the desktop runs at login: this Python with this script, the window hidden in the tray, in
+    the edition running now (a source run is the full build unless FF_SYNC_EDITION says otherwise)."""
+    script = script or pathlib.Path(__file__).resolve().with_name("foreverflip_sync.py")
+    parts = ["env", f"FF_SYNC_EDITION={edition.name()}", str(pathlib.Path(sys.executable).absolute()),
+             str(script), "--gui", "--tray"]
+    return " ".join(_quote(part) for part in parts)
+
+
+def _desktop_text(cmd: str) -> str:
+    icon = pathlib.Path(__file__).resolve().with_name("assets") / "app" / "dark-256.png"
+    lines = ["[Desktop Entry]", "Type=Application", "Name=Forever Flip Sync",
+             "Comment=Keeps Forever Flip's auction prices up to date", f"Exec={cmd}", "Terminal=false",
+             "X-GNOME-Autostart-enabled=true"]
+    if icon.is_file():
+        lines.insert(4, f"Icon={icon}")
+    return "\n".join(lines) + "\n"
 
 
 def command(executable=None, script=None) -> str:
@@ -40,6 +84,16 @@ def current() -> str | None:
     """The command registered now, None when there is none."""
     if not available():
         return None
+    if winreg is None:
+        try:
+            text = _desktop_entry().read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            return None
+        # A desktop turns an entry off by Hidden=true (or GNOME's own key) instead of removing it.
+        if re.search(r"^(Hidden=true|X-GNOME-Autostart-enabled=false)\s*$", text, re.M):
+            return None
+        found = re.search(r"^Exec=(.*)$", text, re.M)
+        return found.group(1).strip() if found else None
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
             value, _ = winreg.QueryValueEx(key, NAME)
@@ -54,11 +108,24 @@ def enabled() -> bool:
 
 
 def enable(cmd: str | None = None) -> None:
+    if winreg is None:
+        path = _desktop_entry()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(_desktop_text(cmd or linux_command()), encoding="utf-8")
+        tmp.replace(path)
+        return
     with winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
         winreg.SetValueEx(key, NAME, 0, winreg.REG_SZ, cmd or command())
 
 
 def disable() -> None:
+    if winreg is None:
+        try:
+            _desktop_entry().unlink()
+        except FileNotFoundError:
+            pass
+        return
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as key:
             try:

@@ -4,22 +4,36 @@ keeps syncing and sharing scans in the background.
 pystray runs the icon on a thread of its own. Its menu never touches Tk: each choice is handed to
 `send` ("open", "sync", "discord" or "quit"), which the window reads from its event queue. Without pystray or
 Pillow (a run from the sources without them) `available()` is False and the window closes as before.
+
+On Linux the icon is a StatusNotifierItem (sni_tray), the tray of KDE Plasma and most other desktops:
+pystray's Linux icons need PyGObject, and its X11 fallback has no menu to quit from.
 """
 
 from __future__ import annotations
 
 import pathlib
+import sys
 import threading
 
 try:
-    import pystray
     from PIL import Image
-except ImportError:  # the packaged helper has both; a source run may not
-    pystray = Image = None
+except ImportError:  # the packaged helper has it; a source run may not
+    Image = None
+try:
+    import pystray
+except ImportError:  # Windows only (requirements-helper.txt)
+    pystray = None
+import sni_tray
+
+LINUX = sys.platform.startswith('linux')
 
 
 def available() -> bool:
-    return pystray is not None and Image is not None
+    if Image is None:
+        return False
+    if LINUX:
+        return sni_tray.available()
+    return pystray is not None
 
 
 class Tray:
@@ -53,15 +67,26 @@ class Tray:
             self.icon = None
             return False
 
+    def items(self):
+        """The menu: (label, action, default) for each entry, None for the separator."""
+        return [
+            ('Open Forever Flip Sync', lambda: self.send('open'), True),
+            ('Sync now', lambda: self.send('sync'), False),
+            ('Community Discord', lambda: self.send('discord'), False),
+            None,
+            ('Quit', lambda: self.send('quit'), False),
+        ]
+
     def _start(self, notice):
-        menu = pystray.Menu(
-            pystray.MenuItem('Open Forever Flip Sync', lambda: self.send('open'), default=True),
-            pystray.MenuItem('Sync now', lambda: self.send('sync')),
-            pystray.MenuItem('Community Discord', lambda: self.send('discord')),
-            pystray.Menu.SEPARATOR,
-            pystray.MenuItem('Quit', lambda: self.send('quit')),
-        )
-        self.icon = pystray.Icon('ForeverFlipSync', self.image(), 'Forever Flip Sync', menu)
+        if LINUX:
+            icon = sni_tray.Icon('ForeverFlipSync', self.image(), 'Forever Flip Sync', self.items())
+            if not icon.start():  # no tray on this desktop: the window stays
+                return False
+            self.icon = icon
+        else:
+            menu = pystray.Menu(*(pystray.Menu.SEPARATOR if item is None else
+                                  pystray.MenuItem(item[0], item[1], default=item[2]) for item in self.items()))
+            self.icon = pystray.Icon('ForeverFlipSync', self.image(), 'Forever Flip Sync', menu)
 
         def run():
             icon = self.icon
