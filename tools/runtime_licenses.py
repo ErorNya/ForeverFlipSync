@@ -16,6 +16,8 @@ WHEEL_NOTICES = {
     'six': {'LICENSE': 'six.txt'},
     'pystray': {'COPYING': 'pystray-GPL.txt', 'COPYING.LGPL': 'pystray-LGPL.txt'},
     'PyInstaller': {'licenses/COPYING.txt': 'PyInstaller.txt'},
+    'certifi': {'licenses/LICENSE': 'certifi.txt'},
+    'truststore': {'licenses/LICENSE': 'truststore.txt'},
 }
 
 

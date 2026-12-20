@@ -61,6 +61,7 @@ import addon_update  # noqa: E402
 import profiles  # noqa: E402
 import self_update  # noqa: E402
 import single_instance  # noqa: E402
+import tls  # noqa: E402
 import installer  # noqa: E402
 import edition  # noqa: E402
 
@@ -1119,10 +1120,16 @@ def arguments(argv=None):
 
 
 def runtime_check(check_gui=True, check_network=False):
-    import ssl
-    context = ssl.create_default_context()
-    if context.verify_mode != ssl.CERT_REQUIRED or not context.check_hostname:
+    layers = tls.layers()
+    if not all(tls.verified(context) for _name, context in layers):
         raise RuntimeError('HTTPS certificate and hostname verification must remain enabled')
+    names = [name for name, _context in layers]
+    # The release must carry both fallbacks (tls.py): without them a PC whose Windows lacks a
+    # current root fails with "certificate has expired" while the browser works.
+    if not tls.bundled_roots():
+        raise RuntimeError('The bundled root certificates (certifi) are missing')
+    if os.name == 'nt' and 'windows' not in names:
+        raise RuntimeError("Windows' own certificate check (truststore) is missing")
     if check_gui:
         import tkinter
         import sync_gui
@@ -1144,7 +1151,8 @@ def runtime_check(check_gui=True, check_network=False):
         with urllib.request.urlopen(url, timeout=20) as response:
             response.read()
     import tray
-    return {'ok': True, 'tls_verified': True, 'gui_checked': check_gui, 'network_checked': check_network,
+    return {'ok': True, 'tls_verified': True, 'tls_layers': names, 'gui_checked': check_gui,
+            'network_checked': check_network,
             'edition': 'full' if edition.FULL else 'public',
             'site_history_days': ffscan.HISTORY_DAYS if edition.FULL else ffscan.PUBLIC_DAYS,
             'site_account': sync_gui.WEBSITE_CONTROLS_ENABLED if check_gui else None,
@@ -1176,6 +1184,7 @@ def main(argv=None) -> int:
         if pathlib.Path(sys.executable).name.lower() == 'foreverflipsyncsetup.exe':
             argv = ['--setup']
     args = arguments(argv)
+    tls.install()
     if args.destination is not None and not args.install:
         print("--destination requires --install portable or full", file=sys.stderr)
         return 2

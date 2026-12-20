@@ -1,3 +1,6 @@
+# HTTPS that works where the browser works (tls.py): Mozilla's roots and Windows' own check.
+certifi==2026.11.20
+truststore==0.10.5
 # Keep Windows tests and the build on the same runtime and packager.
 Pillow==13.0.0
 pystray==0.19.5 ; sys_platform == "win32"

@@ -27,6 +27,10 @@ the build dependencies listed in `requirements-helper.txt`, install the modified
 then run `python tools/build_sync_helper.py` from the matching Sync source tree.
 Retain upstream notices and supply the corresponding library source when redistributing.
 
+HTTPS uses certifi, Mozilla's list of root certificates, unmodified, under the Mozilla Public
+License 2.0 (`certifi.txt`; source at [python-certifi](https://github.com/certifi/python-certifi)),
+and truststore, Copyright (c) 2022 Seth Michael Larson, under the MIT License (`truststore.txt`).
+
 ## Other rights
 
 The license covers original project assets to the extent the contributors can license them.

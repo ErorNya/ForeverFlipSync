@@ -2,7 +2,25 @@
 
 ## Unreleased
 
+### Fixed
+
+- **Sync connects on PCs where it said "certificate verify failed: certificate has expired".**
+  Windows had not fetched a current root certificate, because the browser never asked it to, so
+  Sync failed while GitHub opened fine in the browser. Sync now carries Mozilla's list of root
+  certificates and, when that is refused too, checks the connection the way Windows itself does.
+  Both still check every certificate. Nothing to set up.
+- **A refused certificate says what to fix.** Instead of OpenSSL's text Sync names the cause: the
+  PC's clock with both dates, an antivirus or proxy that replaces the certificate (by its name), or
+  a server whose certificate expired.
+
 ### Development
+
+- **HTTPS goes through `tls.py`.** `main()` installs one urllib handler for every request: OpenSSL
+  with the Windows roots plus certifi first, then truststore (Windows' CryptoAPI), and the one that
+  worked is tried first for that host. Only a certificate error is retried, before any of the
+  request is sent. When both refuse, a HEAD without credentials reads the server's time and the
+  certificate this PC sees, only to word the error. `--self-test` lists the two connections and
+  fails a build without certifi's roots or truststore; their notices are bundled.
 
 - **Keep in tray on close and Start in tray at login work on Linux.** The tray icon is a
   StatusNotifierItem over D-Bus (`sni_tray.py`, plain Python through jeepney), shown by KDE Plasma and

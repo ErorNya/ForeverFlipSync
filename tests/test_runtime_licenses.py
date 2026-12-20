@@ -58,6 +58,7 @@ class RuntimeNotices(unittest.TestCase):
                              'pystray-LGPL.txt': b'GNU LESSER GENERAL PUBLIC LICENSE',
                              'PyInstaller.txt': b'Bootloader Exception',
                              'Tcl.txt': b'Scriptics', 'Tk.txt': b'Scriptics',
+                             'certifi.txt': b'Mozilla Public License', 'truststore.txt': b'Seth Michael Larson',
                              'RUNTIME.txt': b'OpenSSL'}.items():
             self.assertIn(phrase, notices[name])
         self.assertIn(b'webp', notices['Pillow.txt'])
