@@ -58,6 +58,52 @@ class ReadyWindow(WindowCase):
             self.window.poll()
 
 
+
+class ReleaseNoticeTests(ReadyWindow):
+    def setUp(self):
+        super().setUp()
+        self.notices = []
+        self.window.tray.notify = lambda message: self.notices.append(message) or True
+        self.enterContext(patch.object(helper, 'save_json', lambda path, data: None))
+
+    def test_a_new_sync_is_announced_once_and_offers_restart_when_downloaded(self):
+        w = self.window
+        release = {'version': '3.7.0-beta.2', 'beta': True, 'sha256': 'x'}
+        w.show_helper({'release': release, 'current': '3.7.0-beta.1', 'frozen': True})
+        w.show_helper({'release': release, 'current': '3.7.0-beta.1', 'frozen': True})
+        self.assertEqual(len(self.notices), 1)
+        self.assertIn('0xAEb2', self.notices[0])
+        w.events.put(('helper_done', {'version': '3.7.0-beta.2', 'restart': True}))
+        self.pump()
+        self.assertEqual(w.helper_link.text, 'Restart')
+        self.assertIn('Restart Sync', self.notices[-1])
+        started = []
+        with patch.object(sync_gui.self_update, 'running_executable', return_value=pathlib.Path('C:/FF/ForeverFlipSync.exe')),                 patch.object(sync_gui.subprocess, 'Popen', lambda cmd, **kw: started.append((cmd, kw))),                 patch.object(sync_gui.sys, 'argv', ['ForeverFlipSync.exe', '--tray']),                 patch.object(w, 'destroy') as destroy:
+            w.helper_action()
+        self.assertEqual(started[0][0], [str(pathlib.Path('C:/FF/ForeverFlipSync.exe'))])
+        self.assertEqual(started[0][1]['env']['PYINSTALLER_RESET_ENVIRONMENT'], '1')
+        destroy.assert_called_once()
+
+    def test_restart_waits_while_sync_works(self):
+        w = self.window
+        w.helper_restart = True
+        w.set_busy(True)
+        with patch.object(sync_gui.self_update, 'running_executable', return_value=pathlib.Path('C:/FF/a.exe')),                 patch.object(sync_gui.subprocess, 'Popen') as popen:
+            w.helper_action()
+        popen.assert_not_called()
+        self.assertIn('Restart when it is done', w.status.get())
+
+    def test_an_addon_release_and_its_install_are_each_announced_once(self):
+        w = self.window
+        self.enterContext(patch.object(helper, 'apply_beta_choice', lambda config, status: False))
+        out = {'installed': '3.7.0-beta.1', 'release': {'version': '3.7.0-beta.2', 'beta': True}}
+        w.show_addon(out)
+        w.show_addon(out)
+        w.show_addon({'installed': '3.7.0-beta.2', 'result': {'restart': False}})
+        self.assertEqual(len(self.notices), 2)
+        self.assertIn('0x37b2', self.notices[0])
+        self.assertIn('/reload', self.notices[1])
+
 class GitHubSignInTests(ReadyWindow):
     def test_a_failed_sign_in_says_why_and_a_cancelled_one_does_not(self):
         w = self.window

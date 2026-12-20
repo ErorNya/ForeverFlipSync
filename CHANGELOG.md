@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Added
+
+- **Restart after a Sync update.** Once a new Sync is downloaded, GitHub updates shows Restart
+  beside it: one click closes Sync and starts the new one with the same settings. While a sync is
+  running it asks you to wait for it first.
+- **Windows tells you when a new version is out.** Sync shows a notice once for each new Forever
+  Flip or Sync release it finds, when it installs the addon (with /reload or a game restart to load
+  it) and when a new Sync is ready to restart, because a line in the log went unseen while Sync sat
+  in the tray.
+
 ### Fixed
 
 - **Sync connects on PCs where it said "certificate verify failed: certificate has expired".**

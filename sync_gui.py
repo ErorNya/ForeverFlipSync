@@ -13,6 +13,8 @@ import copy
 import os
 import pathlib
 import queue
+import subprocess
+import sys
 import threading
 import time
 import tkinter as tk
@@ -1868,6 +1870,13 @@ class SyncWindow:
         named = addon_update.brand(release['version']) if release else ''
         self.addon_release = None if status.get('development') else release
         beta = ' (beta)' if addon_update.is_beta(version) else ''
+        if status.get('result') and version:
+            self.notify_release('addon-installed', version, f'Forever Flip {installed}{beta} is installed. '
+                                + ('Restart the game to load it.' if status['result']['restart']
+                                   else 'Type /reload in the game to load it.'))
+        elif release and not status.get('development'):
+            self.notify_release('addon', release['version'], f'Forever Flip {named}'
+                                f'{" (beta)" if release["beta"] else ""} is out. Open Sync to install it.')
         if status.get('result'):
             restart = status['result']['restart']
             self.addon_text.set(f'{installed}{beta} — updated, ' + ('restart the game' if restart else '/reload in game'))
@@ -1918,6 +1927,8 @@ class SyncWindow:
         self.helper_release = release
         beta = ' (beta)' if release.get('beta') else ''
         named = addon_update.sync_brand(release['version'])
+        self.notify_release('sync', release['version'], f'Forever Flip Sync {named}{beta} is out. '
+                            'Open Sync and click Download in GitHub updates.')
         if status.get('frozen'):
             self.helper_text.set(f'{current} — {named}{beta} available')
             self.helper_link.configure(text='Download')
@@ -1926,6 +1937,9 @@ class SyncWindow:
             self.helper_text.set(f'{current} (sources) — {named}{beta} is out')
 
     def helper_action(self):
+        if getattr(self, 'helper_restart', False):
+            self.restart_app()
+            return
         if self.helper_running:
             self.helper_cancel = True  # Cancel while it downloads
             return
@@ -1964,6 +1978,43 @@ class SyncWindow:
             except Exception as error:
                 self.events.put(('helper_error', self.core.describe(error)))
         threading.Thread(target=work, daemon=True).start()
+
+    def notify_release(self, kind, version, message):
+        """A Windows notice that a new version is out or ready, once for each version: the window is
+        often closed into the tray when a release comes out, and a line in its log went unseen."""
+        seen = self.config.setdefault('notified', {})
+        if not version or seen.get(kind) == version:
+            return
+        seen[kind] = version
+        try:
+            self.core.save_json(self.folder/'config.json', self.config)
+        except OSError:
+            pass
+        self.tray.notify(message)
+
+    def restart_app(self):
+        """Restart: the downloaded build is already in place of this one, so a new start runs it."""
+        exe = self_update.running_executable()
+        if exe is None:
+            return
+        if self.busy or self.updating:
+            self.status.set('Sync is working: click Restart when it is done')
+            self.tone('warn')
+            return
+        args = [arg for arg in sys.argv[1:] if arg != '--tray']
+        # The new copy would find this one running and only ask it for its window.
+        if getattr(self, 'instance', None):
+            self.instance.close()
+        try:
+            # A onefile build starting itself must unpack again: this copy's files go when it ends.
+            subprocess.Popen([str(exe), *args], env={**os.environ, 'PYINSTALLER_RESET_ENVIRONMENT': '1'},
+                             close_fds=True)
+        except OSError as error:
+            self.status.set(f'Could not restart: {error}. Close Sync and start it again.')
+            self.tone('error')
+            return
+        self.quitting = True
+        self.destroy()
 
     # Installations
 
@@ -2520,8 +2571,13 @@ class SyncWindow:
                     self.update_progress_display()
         elif kind == 'helper_done':
             self.helper_running, self.helper_release = False, None
-            self.helper_link.pack_forget()
+            self.helper_restart = True
             self.helper_text.set(f'{addon_update.sync_brand(value["version"])} downloaded — restart the app to use it')
+            self.helper_link.configure(text='Restart')
+            self.helper_link.pack(side='left', padx=(self.s(8), 0))
+            self.notify_release('sync-ready', value['version'],
+                                f'Forever Flip Sync {addon_update.sync_brand(value["version"])} is downloaded. '
+                                'Restart Sync to use it.')
             # The helper download has its own percentage in the update row. Do not leave the
             # transfer strip pegged at 100% after the executable is handed off for restart.
             if not self.busy:

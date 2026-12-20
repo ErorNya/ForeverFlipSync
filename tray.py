@@ -54,7 +54,7 @@ class Tray:
                 continue
         return Image.new('RGB', (64, 64), (119, 117, 255))
 
-    def show(self, notice: str | None = None) -> bool:
+    def show(self, notice: str | None = None, always: bool = False) -> bool:
         """Puts the icon in the notification area (once); False when there is no icon to show, so the
         caller does not hide its window with nothing left to bring it back."""
         if not available():
@@ -62,7 +62,7 @@ class Tray:
         if self.icon is not None:
             return True
         try:
-            return self._start(notice)
+            return self._start(notice, always)
         except Exception:  # no notification area backend: the window must stay reachable
             self.icon = None
             return False
@@ -77,7 +77,7 @@ class Tray:
             ('Quit', lambda: self.send('quit'), False),
         ]
 
-    def _start(self, notice):
+    def _start(self, notice, always=False):
         if LINUX:
             icon = sni_tray.Icon('ForeverFlipSync', self.image(), 'Forever Flip Sync', self.items())
             if not icon.start():  # no tray on this desktop: the window stays
@@ -93,8 +93,8 @@ class Tray:
 
             def ready(_icon):
                 icon.visible = True
-                if notice and not self.told:
-                    self.told = True
+                if notice and (always or not self.told):
+                    self.told = self.told or not always
                     try:
                         icon.notify(notice, 'Forever Flip Sync')
                     except Exception:  # a notice is a courtesy; the icon works without it
@@ -118,6 +118,17 @@ class Tray:
                 icon.icon = self.image()
             except Exception:  # the old picture stays
                 pass
+
+    def notify(self, message: str) -> bool:
+        """A notice from the icon (a Windows toast). With the window open there is no icon, so one
+        is put up for it; it stays until the window comes back from the tray or closes."""
+        if self.icon is None:
+            return self.show(message, always=True)
+        try:
+            self.icon.notify(message, 'Forever Flip Sync')
+            return True
+        except Exception:  # a notice is a courtesy; the icon works without it
+            return False
 
     def title(self, text: str):
         """The tooltip of the icon: the current status."""
