@@ -3,6 +3,7 @@
 __import__('_setup')  # this repository and the addon's test helpers on the path
 import gzip
 import io
+import json
 import pathlib
 import tempfile
 import threading
@@ -570,7 +571,9 @@ class Exchange(unittest.TestCase):
         if path == "/api/sync/journal":
             return {"added": len(body["entries"])}
         if path == "/api/sync/listings":
-            return {"accepted": self.accept}
+            return {"accepted": getattr(self, "accept", False)}
+        if path == "/api/sync/listings/part":
+            return getattr(self, "multipart_ack", {"accepted": getattr(self, "accept", False)})
         raise AssertionError(path)
 
     def run_pass(self, state, site="https://s", token="tok"):
@@ -954,6 +957,49 @@ class Exchange(unittest.TestCase):
         self.assertTrue(uploads()[-1]["complete"])
         self.assertEqual(uploads()[-1]["rows"], [])
 
+    def test_listing_checkpoint_recovers_when_final_ack_was_lost(self):
+        self.track, self.accept = True, False
+        state = {}
+        packets = [dict(char=1, scope="EU Normal-Alliance", at=int(time.time()), revision=4,
+                        complete=True, rows=[], chunk=1, chunks=2, upload="c" * 32, final=False),
+                   dict(char=1, scope="EU Normal-Alliance", at=int(time.time()), revision=4,
+                        complete=True, rows=[], chunk=2, chunks=2, upload="c" * 32, final=True),
+                   dict(char=1, scope="EU Normal-Neutral", at=int(time.time()), revision=4,
+                        complete=True, rows=[]),
+                   dict(char=2, scope="EU Normal-Alliance", at=int(time.time()), revision=4,
+                        complete=True, rows=[], chunk=1, chunks=2, upload="d" * 32, final=False)]
+        self.multipart_ack = {"accepted": True, "changed": False}
+        with patch.object(site_link, "listing_snapshots", return_value=packets):
+            with self.assertRaises(site_link.LinkError):
+                self.run_pass(state)
+            self.assertNotIn(str(self.saved), state["site"].get("listing_read", {}))
+            self.accept = True
+            self.calls.clear()
+            result = self.run_pass(state)
+            self.run_pass(state)
+        self.assertEqual(result["sent"], 0)
+        sent = [body for path, body, _ in self.calls if "/api/sync/listings" in path]
+        self.assertEqual(sent, [packets[0], packets[2], packets[3]])
+        self.assertIn(str(self.saved), state["site"]["listing_read"])
+
+    def test_expiry_during_retry_keeps_part_identity_and_the_byte_limit(self):
+        now = int(time.time())
+        rows = {str(i): dict(key="c:7", price=100, qty=4, expires=now + i) for i in range(1, 21)}
+        removed = {str(i): now - 172799 for i in range(21, 28)}
+        snap = dict(at=now, revision=3, complete=False, rows=rows, removed=removed)
+        chars = {"private": {"ownedSnapshots": {"EU Normal-Alliance": snap}}}
+        with patch.object(site_link, "UPLOAD_BYTES", 512):
+            parts = list(site_link.listing_snapshots(chars, b"k", now))
+            self.assertEqual(parts, list(site_link.listing_snapshots(chars, b"k", now + 8)))
+            self.assertGreater(len(parts), 1)
+            self.assertTrue(all(len(json.dumps(p).encode()) <= 512 for p in parts))
+            self.assertEqual([r["auction"] for p in parts for r in p["rows"]], list(range(1, 21)))
+            self.assertEqual([n for p in parts for n in p.get("removed", [])], list(range(21, 28)))
+        # A regular snapshot has no server-side staging. Keep the existing expiry filter.
+        single, = site_link.listing_snapshots(chars, b"k", now + 8)
+        self.assertNotIn("removed", single)
+        self.assertEqual([r["auction"] for r in single["rows"]], list(range(9, 21)))
+
     def test_partial_snapshot_sends_only_current_numeric_removed_ids(self):
         now = int(time.time())
         snap = dict(at=now, revision=2, complete=False, rows={
@@ -967,6 +1013,22 @@ class Exchange(unittest.TestCase):
         snap["complete"] = True
         result, = site_link.listing_snapshots(chars, b"k", now)
         self.assertNotIn("removed", result)
+
+    def test_large_listing_snapshot_is_split_without_truncating_rows_or_removals(self):
+        now = int(time.time())
+        rows = {str(i): dict(key="c:7", price=100, qty=1, expires=now + 120)
+                for i in range(1, 5002)}
+        removed = {str(i): now for i in range(6000, 11001)}
+        chars = {"private": {"ownedSnapshots": {"EU Normal-Alliance":
+            dict(at=now, revision=2, complete=False, rows=rows, removed=removed)}}}
+        parts = list(site_link.listing_snapshots(chars, b"k", now))
+        self.assertGreater(len(parts), 1)
+        self.assertTrue(all(part["chunk"] == number for number, part in enumerate(parts, 1)))
+        self.assertTrue(all(part["chunks"] == len(parts) for part in parts))
+        self.assertTrue(all(len(part["rows"]) + len(part.get("removed", [])) <= 5000 for part in parts))
+        self.assertEqual({row["auction"] for part in parts for row in part["rows"]}, set(range(1, 5002)))
+        self.assertEqual({auction for part in parts for auction in part.get("removed", [])}, set(range(6000, 11001)))
+        self.assertEqual(len({part["upload"] for part in parts}), 1)
 
     def test_malformed_listing_keeps_other_rows_and_cannot_clear_a_house(self):
         now = int(time.time())

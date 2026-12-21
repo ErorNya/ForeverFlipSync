@@ -48,8 +48,9 @@ class _Reader:
     # piece by piece between escapes, 150 ms this way; a character at a time took most of a minute).
     ESCAPE = re.compile(r"\\(\d{1,3}|[\s\S])")
 
-    def __init__(self, text: str):
+    def __init__(self, text: str, omit=()):
         self.s, self.i = text, 0
+        self.omit = omit
 
     def skip(self):
         s, n = self.s, len(self.s)
@@ -67,18 +68,18 @@ class _Reader:
             else:
                 break
 
-    def value(self):
+    def value(self, discard=False):
         self.skip()
         s = self.s
         if self.i >= len(s):
             raise LuaError("unexpected end")
         c = s[self.i]
         if c == "{":
-            return self.table()
+            return self.table(discard)
         if c in "\"'":
-            return self.string()
+            return self.string(discard)
         if c == "[" and self.LONG_OPEN.match(self.s, self.i):
-            return self.long_string()
+            return self.long_string(discard)
         m = self.NUMBER.match(s, self.i)
         if m:
             self.i = m.end()
@@ -93,7 +94,7 @@ class _Reader:
                 return result
         raise LuaError(f"unexpected {c!r} at {self.i}")
 
-    def string(self):
+    def string(self, discard=False):
         # str.find, not a regex: a scan's rows are one string of 7 MB, and matching it character by
         # character held the interpreter (and so the window) for a tenth of a second at a time.
         s = self.s
@@ -109,6 +110,8 @@ class _Reader:
         if end < 0:
             raise LuaError("unfinished string")
         self.i = end + 1
+        if discard:
+            return None
         body = s[start:end]
         slashes = body.count("\\")
         if not slashes:
@@ -120,7 +123,7 @@ class _Reader:
         parts[1::2] = [chr(int(e)) if e[0] in "0123456789" else escapes.get(e, e) for e in parts[1::2]]
         return "".join(parts)
 
-    def long_string(self):
+    def long_string(self, discard=False):
         m = self.LONG_OPEN.match(self.s, self.i)
         close = "]" + m.group(1) + "]"
         start = self.i + len(m.group(0))
@@ -128,12 +131,14 @@ class _Reader:
         if end < 0:
             raise LuaError("unfinished long string")
         self.i = end + len(close)
+        if discard:
+            return None
         text = self.s[start:end]
         return text[1:] if text.startswith("\n") else text
 
-    def table(self):
+    def table(self, discard=False):
         self.i += 1
-        result, n = {}, 1
+        result, n = None if discard else {}, 1
         while True:
             self.skip()
             if self.i >= len(self.s):
@@ -154,15 +159,17 @@ class _Reader:
                 if self.i >= len(self.s) or self.s[self.i] != "=":
                     raise LuaError("expected =")
                 self.i += 1
+            else:
+                m = self.NAME_KEY.match(self.s, self.i)
+                if m:
+                    self.i = m.end()
+                    key = m.group(1)
+                else:
+                    key, n = n, n + 1
+            if discard or key in self.omit:
+                self.value(discard=True)
+            else:
                 result[key] = self.value()
-                continue
-            m = self.NAME_KEY.match(self.s, self.i)
-            if m:
-                self.i = m.end()
-                result[m.group(1)] = self.value()
-                continue
-            result[n] = self.value()
-            n += 1
         if result and all(isinstance(k, int) for k in result) and sorted(result) == list(range(1, len(result) + 1)):
             return [result[k] for k in range(1, len(result) + 1)]
         return result
@@ -171,7 +178,7 @@ class _Reader:
 GLOBAL = re.compile(r"([A-Za-z_]\w*)\s*=")
 
 
-def lua_assignment(text: str, name: str):
+def lua_assignment(text: str, name: str, *, omit=()):
     """The value assigned to the global `name` in a SavedVariables file, None when it is not there.
     The game writes each global at the start of a line; only that one value is read, not the
     whole file (the addon's price history is most of it)."""
@@ -183,7 +190,7 @@ def lua_assignment(text: str, name: str):
     while pos > 0 or (pos == 0 and text.startswith(name)):
         m = pattern.match(text, pos + len(name))
         if m:
-            reader = _Reader(text)
+            reader = _Reader(text, omit)
             reader.i = m.end()
             return reader.value()
         pos = text.find(line, pos + len(name)) + 1
@@ -198,7 +205,7 @@ def saved_files(game: pathlib.Path) -> list[pathlib.Path]:
             if (folder / "ForeverFlip.lua").is_file()]
 
 
-def saved_section(text: str, name: str) -> dict:
+def saved_section(text: str, name: str, *, omit=()) -> dict:
     prefix = "ForeverFlip"
     start = text.find(prefix + "Data")
     if start < 0:
@@ -208,11 +215,11 @@ def saved_section(text: str, name: str) -> dict:
         end = len(text)
     at = text.find(f'\n["{name}"] = {{', start, end)
     if at >= 0:
-        reader = _Reader(text)
+        reader = _Reader(text, omit)
         reader.i = text.index("{", at)
         value = reader.value()
     elif end - start <= 2_000_000:
-        data = lua_assignment(text, prefix + "Data")
+        data = lua_assignment(text, prefix + "Data", omit=omit)
         value = data.get(name) if isinstance(data, dict) else None
     else:
         return {}
@@ -237,7 +244,7 @@ def lua_assignments(text: str) -> dict:
 
 # Raw scans
 
-@dataclass
+@dataclass(slots=True)
 class Auction:
     item: int
     count: int
@@ -413,11 +420,15 @@ def check(scan: RawScan, now: float) -> str | None:
     return None
 
 
-def encode_raw(scan: RawScan) -> str:
-    """The file a raw scan is uploaded as: a header line, then one line per auction."""
+def raw_header(scan: RawScan) -> str:
     header = "|".join([RAW_FORMAT, scan.scope, str(scan.at), scan.realm, scan.faction, scan.addon,
                        str(len(scan.rows)), "" if scan.seal is None else str(scan.seal)])
-    return header + "\n" + rows_text(scan) if scan.rows else header
+    return header + "\n" if scan.rows else header
+
+
+def encode_raw(scan: RawScan) -> str:
+    """The file a raw scan is uploaded as: a header line, then one line per auction."""
+    return raw_header(scan) + (rows_text(scan) if scan.rows else "")
 
 
 def decode_raw(text: str) -> RawScan:
@@ -794,6 +805,18 @@ def read_price_pack(text, allowed=None, *, installed=False):
     return {scope: (at, scans[scope], sales.get(scope)) for scope, at in covered.items()}
 
 
+def scan_directory(summaries):
+    """The addon reads the directory before opening a house. FF1–FF3 stay unchanged."""
+    for text in summaries:
+        head = re.match(r"^FF[123]\|([^|]+)\|([0-9A-Za-z]{1,8})\|", text)
+        if not head or head.end() == len(text):
+            continue
+        data = text.encode("utf-8")
+        ident = lua_string(f"{head[1]}@{int(head[2], 36)}")
+        yield (f"        [{ident}] = {{ version = 1, bytes = {len(data)}, "
+               f"rows = {text.count(';') + 1}, checksum = {_hash(data)} }},")
+
+
 def lua_data_file(summaries: list[str], generated: int, uploaded: list[str] | None = None,
                   status: dict | None = None, latest: dict | None = None) -> str:
     """Data.lua of the ForeverFlip_Shared addon. `uploaded`: the scans ("scope@time") this helper
@@ -821,7 +844,7 @@ def lua_data_file(summaries: list[str], generated: int, uploaded: list[str] | No
         if latest.get("page"):
             fields.append(f"page = {lua_string(str(latest['page']))}")
         lines.append(f"    latest = {{ {', '.join(fields)} }},")
-    lines += ["    scans = {"]
+    lines += ["    blocks = {", *scan_directory(summaries), "    },", "    scans = {"]
     for text in summaries:
         level = 1
         while "]" + "=" * level + "]" in text:

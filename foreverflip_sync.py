@@ -38,6 +38,7 @@ import base64
 import concurrent.futures
 import gzip
 import hashlib
+import io
 from http.client import HTTPException
 import json
 import os
@@ -210,14 +211,32 @@ class GitHub:
 # Upload
 
 PART = 900_000  # characters per gist file, so that every part is returned whole
+MAX_UPLOAD = 40 * 1024 * 1024  # aggregate.MAX_BYTES, after base64
+MAX_RAW = 200 * 1024 * 1024  # aggregate.MAX_UNPACKED
+RECEIPT_TTL = ffscan.MAX_AGE + 86400
+SCAN_BATCH = 4
+ROW_BATCH = 750_000
+BYTE_BATCH = 24 * 1024 * 1024
 
 
 def package(scan: ffscan.RawScan) -> tuple[bytes, dict[str, str]]:
     """The file to share (the scan, gzip-compressed, unchanged) and its gist parts (base64)."""
     # Level 6, not 9: five times faster (0.3 s against 1.6 s for a full scan) for 4% more bytes.
-    packed = gzip.compress(ffscan.encode_raw(scan).encode("utf-8"), compresslevel=6, mtime=0)
-    text = base64.b64encode(packed).decode("ascii")
-    parts = {f"scan.{k // PART + 1:03d}.b64": text[k:k + PART] for k in range(0, len(text), PART)}
+    out = io.BytesIO()
+    with gzip.GzipFile(fileobj=out, mode="wb", compresslevel=6, mtime=0) as writer:
+        writer.write(ffscan.raw_header(scan).encode())
+        text = ffscan.rows_text(scan) if scan.rows else ""
+        for k in range(0, len(text), 256 * 1024):
+            writer.write(text[k:k + 256 * 1024].encode())
+            if writer.tell() > MAX_RAW:
+                raise ValueError("The scan exceeds the community archive size limit.")
+    packed = out.getvalue()
+    if 4 * ((len(packed) + 2) // 3) > MAX_UPLOAD:
+        raise ValueError("The compressed scan exceeds the community upload limit.")
+    # Split on triples so only the last part can have base64 padding.
+    step = (PART // 4) * 3
+    parts = {f"scan.{k // step + 1:03d}.b64": base64.b64encode(packed[k:k + step]).decode("ascii")
+             for k in range(0, len(packed), step)}
     return packed, parts
 
 
@@ -273,6 +292,8 @@ def raw_section(path: pathlib.Path) -> str:
 def shareable_scans(game: pathlib.Path, state: dict, paths=None):
     """The kept full scans not shared yet that pass the checks: (scan, ident, when)."""
     done = set(state.setdefault("uploaded", []))
+    done.update(state.get("receipts", {}))
+    done.update(entry.get("scan") for entry in state.get("pending", []))
     for path in saved_variable_files(game) if paths is None else paths:
         try:
             scans = ffscan.scans_from_saved_variables(raw_section(path), skip=done, parse=False)
@@ -308,19 +329,43 @@ def scan_time(ident: str) -> int:
         return 0
 
 
-def mark_uploaded(state: dict, ident: str) -> None:
+def _prune_receipts(state: dict) -> None:
+    now = int(time.time())
+    waiting = {entry.get("scan") for entry in state.get("pending", [])}
+    for channel in ("receipts", "results"):
+        records = state.get(channel, {})
+        for ident, record in list(records.items()):
+            at = record.get("at") if isinstance(record, dict) else None
+            if ident not in waiting and (not isinstance(at, int) or now - at > RECEIPT_TTL):
+                del records[ident]
+
+
+def mark_uploaded(state: dict, ident: str, digest: str | None = None) -> None:
     """Remembers a shared scan; the newest 500 are kept. They are ordered by the time of the scan:
     sorted as text, the realms late in the alphabet pushed out the newest scans of the others."""
     done = set(state.setdefault("uploaded", []))
     done.add(ident)
     state["uploaded"] = sorted(done, key=lambda i: (scan_time(i), i))[-500:]
-    state.setdefault("exchange", {})["shared_at"] = int(time.time())
+    now = int(time.time())
+    state.setdefault("exchange", {})["shared_at"] = now
+    if digest:
+        state.setdefault("receipts", {})[ident] = {"at": now, "sha256": digest}
 
 
 def upload_new_scans(game: pathlib.Path, hub: GitHub, state: dict, paths=None, checkpoint=None) -> None:
     client = client_line(game)
+    _prune_receipts(state)
+    scans = auctions = size = 0
+    if state.get("upload_backlog"):
+        paths = None
     for scan, ident, when in shareable_scans(game, state, paths):
+        if scans and (scans >= SCAN_BATCH or auctions + len(scan.rows) > ROW_BATCH or size >= BYTE_BATCH):
+            state["upload_backlog"] = True
+            return
         packed, parts = package(scan)
+        if scans and size + len(packed) > BYTE_BATCH:
+            state["upload_backlog"] = True
+            return
         digest = hashlib.sha256(packed).hexdigest()
         gist = hub.create_gist(f"Forever Flip scan of {scan.scope}, {when}", parts)
         try:
@@ -334,11 +379,16 @@ def upload_new_scans(game: pathlib.Path, hub: GitHub, state: dict, paths=None, c
                 state.setdefault("gists_to_delete", []).append(gist["id"])
             raise
         state.setdefault("pending", []).append({"issue": number, "gist": gist["id"], "scan": ident})
-        mark_uploaded(state, ident)
+        mark_uploaded(state, ident, digest)
         if checkpoint:
             checkpoint()
         log(f"Shared the scan of {scan.scope} from {when}: {len(scan.rows)} auctions, "
             f"{len(packed) // 1024} KB (issue #{number}).")
+        scans += 1
+        auctions += len(scan.rows)
+        size += len(packed)
+        del parts, packed, scan
+    state.pop("upload_backlog", None)
 
 
 def upload_outcome(answer: str) -> str:
@@ -1014,8 +1064,9 @@ class SyncSession:
 
     def due(self, now=None):
         now = time.monotonic() if now is None else now
+        queued = self.upload and not self.download_only and self.token and self.state.get("upload_backlog")
         return now >= self.retry_at and (self.fingerprint() != self.last_seen or now >= self.next_download
-                                        or bool(self.state.get("pending")) and now >= self.next_follow)
+                                        or bool(self.state.get("pending") or queued) and now >= self.next_follow)
 
     def sync(self, force=False, progress=None):
         self._progress = progress or (lambda _message: None)
@@ -1316,6 +1367,11 @@ def _main(args, instance=None) -> int:
         try:
             if args.once or session.due():
                 session.sync(force=args.once)
+                while args.once and upload and token and state.get("upload_backlog"):
+                    prior = state.get("uploaded", [])
+                    session.sync()
+                    if prior == state.get("uploaded", []):
+                        break
         except (HTTPException, OSError, ValueError, SyncError) as exc:
             log(f"{exc}. Unsent scans are kept." if args.once else f"{exc}. Trying again soon; unsent scans are kept.")
             failed = True

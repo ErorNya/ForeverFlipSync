@@ -47,6 +47,8 @@ TOKEN_FILE = "site-token.bin"
 SECRET_FILE = "site-secret.txt"
 PACKS = "site-packs"
 UPLOAD = 2000  # journal entries a request; the site takes up to 5000
+UPLOAD_BYTES = 512 * 1024
+COMPRESS_FROM = 256 * 1024
 JOURNAL_VERSION = 2  # Re-read the saved journal once to recover previously collapsed same-second fills.
 KINDS = ("buy", "sell", "post", "vendor", "expired", "cancel", "return")
 
@@ -66,6 +68,7 @@ OFFICIAL_TOC = """## Interface: 16001
 ## IconTexture: Interface\\AddOns\\ForeverFlip\\Media\\Logo
 
 Data.lua
+Index.lua
 """
 
 
@@ -312,7 +315,17 @@ def _prices(text, allowed=None):
 
 
 def _read_cache(path, identity, allowed):
-    text = path.read_text(encoding="utf-8")
+    if path.suffix == ".gz":
+        try:
+            with gzip.open(path, "rb") as stream:
+                body = stream.read(ffscan.PRICE_LIMIT + 1)
+            if len(body) > ffscan.PRICE_LIMIT:
+                raise ValueError("Oversized price cache")
+            text = body.decode("ascii")
+        except (gzip.BadGzipFile, EOFError, zlib.error) as error:
+            raise ValueError("Incomplete price cache") from error
+    else:
+        text = path.read_text(encoding="utf-8")
     return _prices(text, allowed), hashlib.sha256(text.encode()).hexdigest()
 
 
@@ -322,12 +335,36 @@ _large_price_cache = functools.lru_cache(maxsize=1)(_read_cache)
 
 
 def _price_cache(path, allowed):
+    compressed = path.with_suffix(".lua.gz")
+    if compressed.is_file() and (not path.is_file() or compressed.stat().st_mtime_ns > path.stat().st_mtime_ns):
+        path = compressed
     stat = path.stat()
     if stat.st_size > ffscan.PRICE_LIMIT:
         raise ValueError("Oversized price cache")
     identity = stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_ino
-    read = _cached_prices if stat.st_size <= 8 * 1024 * 1024 else _large_price_cache
+    read = _cached_prices if path.suffix != ".gz" and stat.st_size <= 8 * 1024 * 1024 else _large_price_cache
     return read(path, identity, frozenset(allowed))
+
+
+def _write_cache(path, text):
+    # Only Sync's private cache is compressed. Old helpers and the game can
+    # still read the installed file, including its original revision strings.
+    compressed = path.with_suffix(".lua.gz")
+    if len(text) < COMPRESS_FROM:
+        _write(path, text)
+        compressed.unlink(missing_ok=True)
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
+    tmp = pathlib.Path(handle.name)
+    try:
+        with handle, gzip.GzipFile(filename="", fileobj=handle, mode="wb", compresslevel=3, mtime=0) as writer:
+            for start in range(0, len(text), 256 * 1024):
+                writer.write(text[start:start + 256 * 1024].encode("ascii"))
+        os.replace(tmp, compressed)
+        path.unlink(missing_ok=True)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def _installed_prices(path):
@@ -413,7 +450,21 @@ def write_plans(game: pathlib.Path, plans: list[dict], generated: int, sells: li
 
 def write_official(game: pathlib.Path, packs: list[dict]) -> None:
     folder = game / "Interface" / "AddOns" / "ForeverFlip_Official"
-    data = merged_prices(packs)
+    current = latest_prices(packs)
+    data = merged_prices([current])
+    # Keep the canonical Data.lua byte-for-byte readable by earlier Sync builds.
+    # If the two writes are interrupted, an index for another revision is ignored.
+    lines = ["local shared = ForeverFlipShared", "if shared and shared.revisions then", "    local blocks = {"]
+    lines.extend(ffscan.scan_directory(row[1] for row in current.values()))
+    lines += ["    }", "    shared.siteBlocks = {}"]
+    for scope, (at, scan, sales) in current.items():
+        rev = hashlib.sha256(scan.encode()).hexdigest()[:24]
+        if sales is not None:
+            rev += "." + hashlib.sha256(sales.encode()).hexdigest()[:24]
+        key = ffscan.lua_string(f"{scope}@{at}")
+        lines += [f"    if shared.revisions[{ffscan.lua_string(scope)}] == {ffscan.lua_string(rev)} then",
+                  f"        shared.siteBlocks[{key}] = blocks[{key}]", "    end"]
+    _write(folder / "Index.lua", "\n".join([*lines, "end", ""]))
     _write(folder / "Data.lua", data)
     _write(folder / "ForeverFlip_Official.toc", OFFICIAL_TOC)
 
@@ -496,7 +547,8 @@ def free_prices(game: pathlib.Path, site: str, scopes: set[str], agent: str = "F
         old = installed.get(name)
         if old and row[0] == old[0] and "//" in old[1] and "//" not in row[1]:
             kept[name] = old
-    changed = kept != installed or not toc.is_file() or toc.read_bytes() != OFFICIAL_TOC.encode()
+    changed = (kept != installed or not toc.is_file() or toc.read_bytes() != OFFICIAL_TOC.encode()
+               or not (folder / "Index.lua").is_file())
     if changed:
         progress("Saving prices…")
         write_official(game, [kept])
@@ -531,8 +583,8 @@ def item_of(key) -> int | None:
     return int(m.group(1)) if m else None
 
 
-def read_chars(text: str) -> dict:
-    return ffscan.saved_section(text, "chars")
+def read_chars(text: str, *, listings=False) -> dict:
+    return ffscan.saved_section(text, "chars", omit=() if listings else ("ownedSnapshots",))
 
 
 MODES = ("vendor", "flip", "shop", "disenchant", "reset", "transfer", "bid")
@@ -557,7 +609,7 @@ def profiles(text: str, key: bytes, *, chars=None) -> list[dict]:
     Character names stay on this computer."""
     if chars is None:
         chars = read_chars(text)
-    gold = ffscan.saved_section(text, "gold")
+    gold = ffscan.saved_section(text, "gold", omit=("ownedSnapshots",))
     out = []
     for owner, char in sorted(chars.items()) if isinstance(chars, dict) else ():
         profile = char.get("profile") if isinstance(char, dict) else None
@@ -583,21 +635,22 @@ def profiles(text: str, key: bytes, *, chars=None) -> list[dict]:
     return out
 
 
-def journal_entries(chars: dict, key: bytes, sent: dict) -> tuple[list[dict], dict]:
-    """Return upload rows and a per-character cursor. Only infer a missing house when unambiguous."""
-    rows, newest = [], dict(sent)
+def _journal_rows(chars, key, sent, newest):
+    """Keep the original file order and count same-second fills across request boundaries."""
     for owner, char in chars.items():
         journal = char.get("journal") if isinstance(char, dict) else None
         if not isinstance(journal, (list, dict)) or not isinstance(owner, str):
             continue
-        entries = [e for e in (journal.values() if isinstance(journal, dict) else journal) if isinstance(e, dict)]
+        entries = journal.values() if isinstance(journal, dict) else journal
         houses = {site_scope(e["scope"]) if isinstance(e["scope"], str) else None
-                  for e in entries if e.get("scope") is not None}
+                  for e in entries if isinstance(e, dict) and e.get("scope") is not None}
         house = next(iter(houses)) if len(houses) == 1 else None
         occurrences = Counter()
         who = char_id(key, owner)
         last = sent.get(owner, 0)
         for e in entries:
+            if not isinstance(e, dict):
+                continue
             at, kind, item = e.get("at"), e.get("kind"), item_of(e.get("key"))
             if not isinstance(at, (int, float)) or at < last or kind not in KINDS or item is None:
                 continue
@@ -615,9 +668,32 @@ def journal_entries(chars: dict, key: bytes, sent: dict) -> tuple[list[dict], di
             if isinstance(e.get("plan"), (int, float)):
                 row["plan"] = int(e["plan"])
             row.update(_context(e))
-            rows.append(row)
             newest[owner] = max(newest.get(owner, 0), int(at))
-    return rows, newest
+            yield row
+
+
+def journal_entries(chars: dict, key: bytes, sent: dict) -> tuple[list[dict], dict]:
+    """Callers that need the complete journal still get a list and a per-character cursor."""
+    newest = dict(sent)
+    return list(_journal_rows(chars, key, sent, newest)), newest
+
+
+def _journal_batches(rows):
+    # json.dumps uses ASCII escapes and two bytes between entries. Count the
+    # envelope once so a long request stops at either limit without losing a row.
+    empty = len(json.dumps({"entries": []}))
+    batch, size = [], empty
+    for row in rows:
+        width = len(json.dumps(row))
+        if width + empty > UPLOAD_BYTES:
+            raise LinkError("A journal entry exceeds the upload limit. The journal will be retried.")
+        if batch and (len(batch) >= UPLOAD or size + 2 + width > UPLOAD_BYTES):
+            yield batch
+            batch, size = [], empty
+        size += width + (2 if batch else 0)
+        batch.append(row)
+    if batch:
+        yield batch
 
 
 def listing_snapshots(chars, key, now):
@@ -650,23 +726,79 @@ def listing_snapshots(chars, key, now):
                         or row["price"] >= 10 ** 13 or row["qty"] > 10 ** 7 or row["expires"] > at + 172800):
                     complete = False
                     continue
-                if row["expires"] > now:
-                    if len(rows) == 5000:
-                        complete = False
-                        break
+                # Multipart retries must describe the same saved observation even
+                # when a listing expires between parts. The site checks expiry at commit.
+                if row["expires"] > at:
                     rows.append({"auction": int(ident), "key": item, "price": row["price"],
                                  "qty": row["qty"], "expires": row["expires"]})
-            packet = {"char": char_id(key, owner), "scope": scope, "at": at, "revision": rev,
-                      "complete": complete, "rows": rows}
             removed = snap.get("removed")
+            closed = []
             if not complete and isinstance(removed, dict):
                 active = {row["auction"] for row in rows}
-                closed = {int(ident) for ident, when in removed.items()
-                          if type(when) is int and now - 172800 < when <= at
-                          and re.fullmatch(r"[1-9][0-9]{0,17}", str(ident))}
-                if closed - active:
-                    packet["removed"] = sorted(closed - active, key=lambda n: (-removed.get(str(n), 0), n))[:5000]
-            yield packet
+                closed = sorted((int(ident) for ident, when in removed.items()
+                                 if type(when) is int and at - 172800 < when <= at
+                                 and re.fullmatch(r"[1-9][0-9]{0,17}", str(ident))
+                                 and int(ident) not in active),
+                                key=lambda n: (-(removed.get(str(n), removed.get(n, 0)) or 0), n))
+            base = {"char": char_id(key, owner), "scope": scope, "at": at, "revision": rev,
+                    "complete": complete}
+            # Keep the legacy endpoint for the common case. Large snapshots use a
+            # separate route so an older server can never replace a house after
+            # accepting only the first part.
+            if len(rows) + len(closed) <= 5000:
+                packet = {**base, "rows": rows}
+                if closed:
+                    packet["removed"] = closed
+                if len(json.dumps(packet)) <= UPLOAD_BYTES:
+                    packet["rows"] = [row for row in rows if row["expires"] > now]
+                    if closed:
+                        recent = [n for n in closed if removed.get(str(n), removed.get(n)) > now - 172800]
+                        if recent:
+                            packet["removed"] = recent
+                        else:
+                            del packet["removed"]
+                    yield packet
+                    continue
+
+            # Build bounded parts by both record count and encoded request size.
+            # The latter leaves headroom below the site's 2 MiB request limit.
+            digest = hashlib.sha256()
+            for value in (base,):
+                encoded = json.dumps(value, sort_keys=True, separators=(",", ":")).encode("utf-8")
+                digest.update(len(encoded).to_bytes(4, "big"))
+                digest.update(encoded)
+            for values in (sorted(rows, key=lambda row: row["auction"]), closed):
+                for value in values:
+                    encoded = json.dumps(value, sort_keys=True, separators=(",", ":")).encode("utf-8")
+                    digest.update(len(encoded).to_bytes(4, "big"))
+                    digest.update(encoded)
+            upload = digest.hexdigest()[:32]
+            # Keep only split points in the combined sequence of rows followed
+            # by removals. Each request gets its own pair of slices when sent.
+            overhead = len(json.dumps({**base, "rows": [], "removed": [], "chunk": 1000,
+                                       "chunks": 1000, "upload": upload, "final": False}))
+            ends, count, size = [0], 0, overhead
+            for values in (rows, closed):
+                for value in values:
+                    width = len(json.dumps(value)) + 2
+                    if overhead + width > UPLOAD_BYTES:
+                        raise LinkError("A listing exceeds the upload limit. The snapshot will be retried.")
+                    if count - ends[-1] >= 5000 or size + width > UPLOAD_BYTES:
+                        ends.append(count)
+                        size = overhead
+                    count += 1
+                    size += width
+            total = len(ends)
+            if total > 1000 or not count:
+                raise LinkError("Too many listing parts. The snapshot will be retried.")
+            ends.append(count)
+            for number in range(1, total + 1):
+                start, stop = ends[number - 1], ends[number]
+                packet = {**base, "rows": rows[start:stop], "chunk": number, "chunks": total,
+                          "upload": upload, "final": number == total}
+                if stop > len(rows):
+                    packet["removed"] = closed[max(0, start - len(rows)):stop - len(rows)]
+                yield packet
 
 
 def _send_profiles(site, token, agent, link, path, key, *, rows=None) -> None:
@@ -719,7 +851,7 @@ def exchange(game: pathlib.Path, folder: pathlib.Path, site: str, token: str, st
     before = _signature(files)
     prices, plans, sells, fresh = [], [], [], False
     missing = []
-    tracking, generation = False, 0
+    tracking, generation = None, 0
     identity = None
     written = []
     locked = False
@@ -774,8 +906,12 @@ def exchange(game: pathlib.Path, folder: pathlib.Path, site: str, token: str, st
         if identity is not None and account != identity:
             raise LinkError("The linked account changed while reading auction houses. Try again.")
         identity = account
-        tracking = feed.get("track_listings") is True
-        generation = feed.get("listing_generation", 0)
+        consent = feed.get("track_listings") is True
+        current_generation = feed.get("listing_generation", 0)
+        if tracking is None:
+            tracking, generation = consent, current_generation
+        elif not consent or generation != current_generation:
+            tracking = False
         if feed.get("pack_access") is False:
             locked = True
             pack = None
@@ -809,7 +945,7 @@ def exchange(game: pathlib.Path, folder: pathlib.Path, site: str, token: str, st
                 received = merged
             pack = received
             digest = hashlib.sha256(current.encode()).hexdigest()
-            _write(cached, current)
+            _write_cache(cached, current)
             link.setdefault("packs", {})[key] = at
             fresh = True
         elif feed.get("at") is None:
@@ -849,7 +985,8 @@ def exchange(game: pathlib.Path, folder: pathlib.Path, site: str, token: str, st
         expected.update(companions)
         old_times = link.get("price_times", {})
         expired = any(name in companions and clock - stamp > ffscan.MAX_AGE for name, stamp in old_times.items())
-        rewrite = expired or link.get("written") != written or link.get("files") != before or len(before) != 2 or not old_times
+        rewrite = (expired or link.get("written") != written or link.get("files") != before or len(before) != 2
+                   or not old_times or not (official / "Index.lua").is_file())
         if not rewrite:
             times = old_times
         elif link.get("files") != before or any(old_times.get(name, 0) > times.get(name, 0) for name in expected):
@@ -914,7 +1051,7 @@ def exchange(game: pathlib.Path, folder: pathlib.Path, site: str, token: str, st
                 continue
             # Use one saved file for the journal and profile, even if WoW saves again during upload.
             saved = path.read_text(encoding="utf-8", errors="replace")
-            chars = read_chars(saved)
+            chars = read_chars(saved, listings=True) if listings_due else read_chars(saved)
             try:
                 characters = profiles(saved, key, chars=chars) if not journal_done else []
             except ffscan.LuaError:
@@ -924,19 +1061,35 @@ def exchange(game: pathlib.Path, folder: pathlib.Path, site: str, token: str, st
             continue
         if not journal_done:
             upgrade = isinstance(checkpoint, list) and checkpoint[2:] != [JOURNAL_VERSION]
-            rows, newest = journal_entries(chars, key, {} if upgrade else sent)
-            for n in range(0, len(rows), UPLOAD):
-                _call(site, "/api/sync/journal", {"entries": rows[n:n + UPLOAD]}, token=token, agent=agent, timeout=120)
+            old = {} if upgrade else sent
+            newest = dict(old)
+            for batch in _journal_batches(_journal_rows(chars, key, old, newest)):
+                _call(site, "/api/sync/journal", {"entries": batch}, token=token, agent=agent, timeout=120)
+                sent_total += len(batch)
             for owner, at in newest.items():
                 sent[owner] = max(sent.get(owner, 0), at)
-            sent_total += len(rows)
             link.setdefault("read", {})[str(path)] = [*mark, JOURNAL_VERSION]
             _send_profiles(site, token, agent, link, path, key, rows=characters)
         if listings_due:
+            committed = None
             for snapshot in listing_snapshots(chars, key, now):
-                ack = _call(site, "/api/sync/listings", snapshot, token=token, agent=agent, timeout=120)
+                multipart = snapshot.get("chunk") is not None
+                if multipart and snapshot["upload"] == committed:
+                    continue
+                route = "/api/sync/listings/part" if multipart else "/api/sync/listings"
+                ack = _call(site, route, snapshot, token=token, agent=agent, timeout=120)
                 if ack.get("accepted") is not True:
                     raise LinkError("The site did not accept the listing snapshot.")
+                # A lost response after the final part can make the next pass
+                # replay part one. The server's monotonic update says it is
+                # already committed, so the remaining parts are unnecessary.
+                if multipart and ack.get("changed") is False and "chunk" not in ack and not ack.get("pending"):
+                    committed = snapshot["upload"]
+                    continue
+                if multipart and (ack.get("chunk") != snapshot["chunk"]
+                                  or (snapshot["final"] and ack.get("pending") is True)
+                                  or (not snapshot["final"] and ack.get("pending") is not True)):
+                    raise LinkError("The site did not finish the listing snapshot.")
             link.setdefault("listing_read", {})[str(path)] = listing_mark
     link["ok_at"] = now
     link.pop("read_only", None)
