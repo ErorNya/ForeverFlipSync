@@ -12,6 +12,13 @@
   it) and when a new Sync is ready to restart, because a line in the log went unseen while Sync sat
   in the tray.
 
+### Changed
+
+- **The Shared Data and Official Prices addons need Forever Flip.** Their TOC files now say so,
+  and Sync rewrites an older Shared Data TOC at its next run. With Forever Flip disabled in the
+  AddOns list they stay off too, instead of loading their data for nothing. Use this Sync with the
+  matching Forever Flip, because the older addon listed them as optional dependencies.
+
 ### Fixed
 
 - **Sync connects on PCs where it said "certificate verify failed: certificate has expired".**

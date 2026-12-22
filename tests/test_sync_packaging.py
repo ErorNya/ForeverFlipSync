@@ -79,6 +79,10 @@ class SharedTocTests(unittest.TestCase):
         self.assertIn('## Category-enUS: Auctions', ffscan.SHARED_TOC)
         self.assertIn('## Group: ForeverFlip', ffscan.SHARED_TOC)
 
+    def test_the_data_addons_need_forever_flip_so_they_stay_off_with_it(self):
+        for toc in (ffscan.SHARED_TOC, site_link.OFFICIAL_TOC):
+            self.assertIn('## Dependencies: ForeverFlip\n', toc)
+
     def test_player_docs_and_generated_data_use_the_current_brand(self):
         root = pathlib.Path(helper.__file__).parent
         texts = [ffscan.SHARED_TOC, site_link.OFFICIAL_TOC, ffscan.PRICE_HEADER, site_link.plans_file([], 1)]

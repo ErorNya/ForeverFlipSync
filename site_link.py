@@ -64,6 +64,7 @@ OFFICIAL_TOC = """## Interface: 16001
 ## Title: Forever Flip Official Prices
 ## Notes: Auction prices from Blizzard Entertainment's Game Data API. Written by Forever Flip Sync from the site.
 ## Group: ForeverFlip
+## Dependencies: ForeverFlip
 ## OptionalDeps: ForeverFlip_Shared
 ## IconTexture: Interface\\AddOns\\ForeverFlip\\Media\\Logo
 
@@ -441,8 +442,9 @@ def _write(path: pathlib.Path, text: str) -> None:
 
 def write_plans(game: pathlib.Path, plans: list[dict], generated: int, sells: list[dict] | None = None) -> None:
     folder = game / "Interface" / "AddOns" / "ForeverFlip_Shared"
-    if not (folder / "ForeverFlip_Shared.toc").exists():
-        _write(folder / "ForeverFlip_Shared.toc", ffscan.SHARED_TOC)
+    toc = folder / "ForeverFlip_Shared.toc"
+    if not toc.exists() or toc.read_text(encoding="utf-8") != ffscan.SHARED_TOC:
+        _write(toc, ffscan.SHARED_TOC)
     if not (folder / "Data.lua").exists():
         _write(folder / "Data.lua", "")
     _write(folder / "Plans.lua", plans_file(plans, generated, sells))

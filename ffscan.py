@@ -860,6 +860,7 @@ SHARED_TOC = """## Interface: 16001, 120105
 ## Notes: Auction prices shared by the Forever Flip community. Written by the Forever Flip Sync helper.
 ## Author: Forever Flip contributors
 ## Group: ForeverFlip
+## Dependencies: ForeverFlip
 ## Category-enUS: Auctions
 ## Category-deDE: Auktionen
 ## Category-esES: Subastas
