@@ -855,6 +855,21 @@ def lua_data_file(summaries: list[str], generated: int, uploaded: list[str] | No
     return "\n".join(lines)
 
 
+def pack_toc(text: str, game) -> str:
+    """A price pack's TOC for the Forever Flip installed in this game.
+
+    Up to 3.7.0-beta.3 Forever Flip listed the packs as its own optional dependencies. Beside such a
+    version (Sync updated first) a pack that needs Forever Flip would wait for the addon that waits
+    for it, so it does not ask for it until the addon is updated too."""
+    own = pathlib.Path(game) / "Interface" / "AddOns" / "ForeverFlip" / "ForeverFlip.toc"
+    try:
+        listed = re.search(r"^## OptionalDeps:.*\bForeverFlip_(?:Shared|Official)\b",
+                           own.read_text(encoding="utf-8-sig", errors="replace"), re.M)
+    except OSError:
+        return text
+    return text.replace("## Dependencies: ForeverFlip\n", "") if listed else text
+
+
 SHARED_TOC = """## Interface: 16001, 120105
 ## Title: Forever Flip Shared Data
 ## Notes: Auction prices shared by the Forever Flip community. Written by the Forever Flip Sync helper.

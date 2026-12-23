@@ -443,8 +443,9 @@ def _write(path: pathlib.Path, text: str) -> None:
 def write_plans(game: pathlib.Path, plans: list[dict], generated: int, sells: list[dict] | None = None) -> None:
     folder = game / "Interface" / "AddOns" / "ForeverFlip_Shared"
     toc = folder / "ForeverFlip_Shared.toc"
-    if not toc.exists() or toc.read_text(encoding="utf-8") != ffscan.SHARED_TOC:
-        _write(toc, ffscan.SHARED_TOC)
+    text = ffscan.pack_toc(ffscan.SHARED_TOC, game)
+    if not toc.exists() or toc.read_text(encoding="utf-8") != text:
+        _write(toc, text)
     if not (folder / "Data.lua").exists():
         _write(folder / "Data.lua", "")
     _write(folder / "Plans.lua", plans_file(plans, generated, sells))
@@ -468,7 +469,7 @@ def write_official(game: pathlib.Path, packs: list[dict]) -> None:
                   f"        shared.siteBlocks[{key}] = blocks[{key}]", "    end"]
     _write(folder / "Index.lua", "\n".join([*lines, "end", ""]))
     _write(folder / "Data.lua", data)
-    _write(folder / "ForeverFlip_Official.toc", OFFICIAL_TOC)
+    _write(folder / "ForeverFlip_Official.toc", ffscan.pack_toc(OFFICIAL_TOC, game))
 
 
 def _signature(files):
@@ -549,7 +550,7 @@ def free_prices(game: pathlib.Path, site: str, scopes: set[str], agent: str = "F
         old = installed.get(name)
         if old and row[0] == old[0] and "//" in old[1] and "//" not in row[1]:
             kept[name] = old
-    changed = (kept != installed or not toc.is_file() or toc.read_bytes() != OFFICIAL_TOC.encode()
+    changed = (kept != installed or not toc.is_file() or toc.read_bytes() != ffscan.pack_toc(OFFICIAL_TOC, game).encode()
                or not (folder / "Index.lua").is_file())
     if changed:
         progress("Saving prices…")

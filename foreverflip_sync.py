@@ -648,7 +648,7 @@ def download_shared(game: pathlib.Path, repo: str, uploaded: list[str] | None = 
     addons = game / "Interface" / "AddOns"
     folder = addons / "ForeverFlip_Shared"
     folder.mkdir(parents=True, exist_ok=True)
-    (folder / "ForeverFlip_Shared.toc").write_text(ffscan.SHARED_TOC, encoding="utf-8")
+    (folder / "ForeverFlip_Shared.toc").write_text(ffscan.pack_toc(ffscan.SHARED_TOC, game), encoding="utf-8")
     if not (folder / "Plans.lua").exists():  # the toc names it; the site link fills it
         (folder / "Plans.lua").write_text(site_link.plans_file([], int(time.time())), encoding="utf-8")
     tmp = folder / "Data.lua.tmp"

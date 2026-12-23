@@ -83,6 +83,37 @@ class SharedTocTests(unittest.TestCase):
         for toc in (ffscan.SHARED_TOC, site_link.OFFICIAL_TOC):
             self.assertIn('## Dependencies: ForeverFlip\n', toc)
 
+    def test_a_pack_does_not_need_a_forever_flip_that_lists_it(self):
+        # Every release up to 3.7.0-beta.3 names the packs as its optional dependencies. A player who
+        # updates Sync first would have two addons waiting for each other.
+        need = '## Dependencies: ForeverFlip\n'
+        older = '## Title: Forever Flip\n## OptionalDeps: auxForever, ForeverFlip_Shared, ForeverFlip_Official, ElvUI\n'
+        current = '## Title: Forever Flip\n## OptionalDeps: auxForever, ElvUI, EllesmereUI\n'
+        with tempfile.TemporaryDirectory() as folder:
+            game = pathlib.Path(folder)
+            addons = game / 'Interface' / 'AddOns'
+
+            def written():
+                site_link.write_plans(game, [], 1)
+                site_link.write_official(game, [{'EU Normal-Alliance': (1000, 'FF1|EU Normal-Alliance|rs|c:5,2s,2s,5', None)}])
+                return [(addons / name / f'{name}.toc').read_text(encoding='utf-8')
+                        for name in ('ForeverFlip_Shared', 'ForeverFlip_Official')]
+
+            self.assertTrue(all(need in toc for toc in written()), 'no Forever Flip installed yet')
+            own = addons / 'ForeverFlip' / 'ForeverFlip.toc'
+            own.parent.mkdir()
+            for text, needs in ((older, False), (current, True), (older.replace('\n', '\r\n'), False)):
+                own.write_bytes(text.encode())
+                tocs = written()
+                self.assertEqual([need in toc for toc in tocs], [needs, needs])
+                self.assertIn('## Title: Forever Flip Shared Data\n', tocs[0])
+                self.assertIn('## OptionalDeps: ForeverFlip_Shared\n', tocs[1])
+                with patch.object(helper, 'my_scopes', return_value=set()), \
+                        patch.object(helper, 'fetch_status', return_value=None):
+                    helper.download_shared(game, 'o/r')
+                shared = addons / 'ForeverFlip_Shared' / 'ForeverFlip_Shared.toc'
+                self.assertEqual(need in shared.read_text(encoding='utf-8'), needs)
+
     def test_player_docs_and_generated_data_use_the_current_brand(self):
         root = pathlib.Path(helper.__file__).parent
         texts = [ffscan.SHARED_TOC, site_link.OFFICIAL_TOC, ffscan.PRICE_HEADER, site_link.plans_file([], 1)]

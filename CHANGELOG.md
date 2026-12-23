@@ -16,8 +16,9 @@
 
 - **The Shared Data and Official Prices addons need Forever Flip.** Their TOC files now say so,
   and Sync rewrites an older Shared Data TOC at its next run. With Forever Flip disabled in the
-  AddOns list they stay off too, instead of loading their data for nothing. Use this Sync with the
-  matching Forever Flip, because the older addon listed them as optional dependencies.
+  AddOns list they stay off too, instead of loading their data for nothing. Beside an older Forever
+  Flip, which lists the packs as its own optional dependencies, Sync leaves that line out, because the
+  two would wait for each other: you can update Sync and the addon in either order.
 
 ### Fixed
 
