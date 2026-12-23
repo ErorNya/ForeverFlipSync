@@ -113,6 +113,8 @@ class PipelineTests(unittest.TestCase):
         self.assertIn('wait for another', self.status()['markets']['Realm-Alliance']['reason'])
 
     def test_an_independent_scan_confirms_an_untrusted_one(self):
+        from _setup import known_uploader
+        known_uploader(self.data, 'Alice', self.now)
         hub = ArchiveHub()
         hub.add_upload(make_scan(self.now - 3000, market()), 'Alice', 1)
         self.process(hub)

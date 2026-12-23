@@ -42,7 +42,11 @@ status and, when the community price cannot be trusted yet, why.
 Before a confirmed scan is published, its prices are compared with the community's history (the
 published summaries of the last 3 days): an item more than twice or less than half its usual price
 there is left out, and a scan with more than a quarter of its compared items out of line is not
-published at all ("disputed").
+published at all ("disputed"). A trusted scan is published whole, unless more than a tenth of its prices
+are ten times off: that is a broken scan or somebody else using the account.
+
+Two uploaders who both sent their first scan in the last 3 days do not confirm each other, so a pair
+of fresh accounts cannot publish prices of its own. One of the two has to be known longer or trusted.
 
 Usage (in the workflow): python aggregate.py --data <data repository checkout>
 Locally, without changing anything on GitHub: python aggregate.py --data <copy> --dry-run
@@ -93,6 +97,11 @@ HISTORY_DAYS = 3  # summaries the prices of a new scan are compared with
 HISTORY_RATIO = 2.0  # a usual price more than twice or less than half the community's is out of line
 HISTORY_MIN_ITEMS = 20  # items in common needed to judge a whole scan
 HISTORY_MAX_OFF = 0.25  # share of out-of-line items that disputes a whole scan
+# Of 85 published trusted scans none had more than 2.5% of its prices ten times off, while up to 23% were
+# twice off and most of those were real: the next scan had them too.
+TRUSTED_RATIO = 10.0
+TRUSTED_MAX_OFF = 0.1
+KNOWN_AFTER = 3 * 86400  # an uploader whose first scan came this long ago can vouch for a newcomer
 PRODUCT = "wowf"  # WoW Forever, the market at the top of shared/
 RETAIL = "wow"  # WoW Retail: shared/retail-<region>/, one market per region
 FRESH = ffscan.MAX_AGE  # published scans older than this give no community price
@@ -524,14 +533,14 @@ def community_history(shared: pathlib.Path, scope: str, at: int) -> dict[str, fl
     return out
 
 
-def out_of_line(items: dict, history: dict[str, float]) -> tuple[int, set[str]]:
-    """Items compared with the history and those whose usual price is more than HISTORY_RATIO off."""
+def out_of_line(items: dict, history: dict[str, float], ratio: float = HISTORY_RATIO) -> tuple[int, set[str]]:
+    """Items compared with the history and those whose usual price is more than `ratio` times off."""
     compared, off = 0, set()
     for key, (usual, _, _) in items.items():
         past = history.get(key)
         if past:
             compared += 1
-            if usual > past * HISTORY_RATIO or usual * HISTORY_RATIO < past:
+            if usual > past * ratio or usual * ratio < past:
                 off.add(key)
     return compared, off
 
@@ -563,6 +572,29 @@ def publish(shared: pathlib.Path, entry: dict, scan: ffscan.RawScan, keys: set[s
         items = {k: v for k, v in items.items() if k in keys}
     entry["items"] = len(items)
     return bool(items) and add_summary(market_folder(shared, market(entry)), scan.scope, scan.at, items)
+
+
+def publish_trusted(shared: pathlib.Path, entry: dict, scan: ffscan.RawScan) -> bool:
+    """Publishes a trusted uploader's whole scan, or disputes it when its prices make no sense."""
+    history = community_history(market_folder(shared, market(entry)), scan.scope, scan.at)
+    compared, off = out_of_line(ffscan.summarize(scan), history, TRUSTED_RATIO)
+    if compared >= HISTORY_MIN_ITEMS and len(off) > TRUSTED_MAX_OFF * compared:
+        entry["history"] = {"compared": compared, "off": len(off)}
+        entry["status"] = "disputed"
+        return False
+    return publish(shared, entry, scan, None)
+
+
+def vouched(entry: dict, entries: list[dict]) -> bool:
+    """Whether the uploader or one who confirms the scan is trusted or has been here for KNOWN_AFTER."""
+    names = set(entry["peers"])
+    group = [entry, *(e for e in entries if e["name"] in names)]
+    if any(e["status"] == "trusted" for e in group):
+        return True
+    since = entry["received"] - KNOWN_AFTER
+    people = {e["uploader"].lower() for e in group}
+    return any(e["received"] <= since and e["uploader"].lower() in people and e["status"] != "disputed"
+               for e in entries)
 
 
 def confirm_pending(entries: list[dict], load, shared: pathlib.Path, now: float,
@@ -598,13 +630,14 @@ def confirm_pending(entries: list[dict], load, shared: pathlib.Path, now: float,
             if overlap(lots(scan), lots(other)) >= MIN_OVERLAP:
                 entry["peers"].append(peer["name"])
                 keys |= agreeing_items(scan, other)
-        if entry["peers"] and scan is None:
+        agreed = bool(entry["peers"]) and vouched(entry, entries)
+        if agreed and scan is None:
             try:
                 scan = load(entry)
             except LOAD_ERRORS as exc:
                 report.append(f"cannot read {entry['name']} now: {exc}")
                 continue
-        if entry["peers"]:
+        if agreed:
             history = community_history(market_folder(shared, market(entry)), entry["scope"], entry["at"])
             compared, off = out_of_line(ffscan.summarize(scan), history)
             entry["history"] = {"compared": compared, "off": len(off)}
@@ -686,7 +719,7 @@ def reconcile_archive(hub, entries: list[dict], uploaders: dict, shared: pathlib
             entries.append(entry)
             known.add((tag, name))
             loaded[name] = scan
-            if trusted and now - scan.at <= FRESH and publish(shared, entry, scan, None):
+            if trusted and now - scan.at <= FRESH and publish_trusted(shared, entry, scan):
                 published[(space, scan.scope)] = int(now)
             report.append(f"recovered {tag}/{name} from the archive ({entry['status']})")
     return report
@@ -759,7 +792,7 @@ STATUS_TEXT = {
     "trusted": "It is published in the community prices now.",
     "confirmed": "Another player's scan confirmed it: it is published in the community prices now.",
     "pending": "It is published as soon as a scan of another player, taken within 3 hours, confirms it "
-               "(within 24 hours).",
+               "(within 24 hours). One of the two has to have sent a first scan at least 3 days ago.",
     "disputed": "It was refused for the community prices: too many of its prices are far from the community's.",
     "unconfirmed": "It was refused for the community prices: no other player's scan confirmed it within 24 hours.",
 }
@@ -823,9 +856,9 @@ def process(hub, data: pathlib.Path, now: float, defer_completion: bool = False)
         entries.append(entry)
         loaded[entry["name"]] = scan
         if entry["status"] == "trusted":
-            if publish(shared, entry, scan, None):
+            if publish_trusted(shared, entry, scan):
                 published[(market(entry), entry["scope"])] = int(now)
-            else:
+            elif entry["status"] == "trusted":
                 entry["not_added"] = True
         report.append(f"archived #{number} as {entry['archive']}/{entry['name']} ({entry['status']})")
         accepted.append(entry)

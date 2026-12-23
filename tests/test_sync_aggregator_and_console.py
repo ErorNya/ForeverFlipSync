@@ -143,6 +143,8 @@ class AggregatorTests(unittest.TestCase):
         self.assertTrue(any('#1 refusal pending' in line for line in report), report)
 
     def test_a_scan_confirmed_at_once_is_said_to_be_published(self):
+        from _setup import known_uploader
+        known_uploader(self.data, 'Alice', self.now)
         hub = FakeHub()
         hub.add_upload(make_scan(self.now - 3000, market()), 'Alice', 1)
         hub.add_upload(make_scan(self.now - 60, market([(3, 5, 333)])[1:]), 'Bob', 2)

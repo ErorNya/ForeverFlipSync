@@ -59,8 +59,11 @@ import github_login  # noqa: E402
 import site_link  # noqa: E402
 import addon_update  # noqa: E402
 import profiles  # noqa: E402
+import saves_backup  # noqa: E402
+import schema  # noqa: E402
 import self_update  # noqa: E402
 import single_instance  # noqa: E402
+import sync_log  # noqa: E402
 import tls  # noqa: E402
 import installer  # noqa: E402
 import edition  # noqa: E402
@@ -77,6 +80,7 @@ LOG_SINK = None
 
 def log(message: str) -> None:
     line = f"{time.strftime('%H:%M:%S')} {message}"
+    sync_log.write(message)
     if LOG_SINK:
         LOG_SINK(line)
     if sys.stdout is not None:
@@ -98,16 +102,44 @@ def config_dir() -> pathlib.Path:
 
 
 def load_json(path: pathlib.Path, default):
+    """The file's value; its last good copy when the file is damaged; `default` without either. A file
+    that is not there was deleted (or never written), so its copy is not brought back."""
     try:
         return json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except OSError:
         return default
+    except ValueError:
+        pass
+    try:
+        value = json.loads(path.with_suffix(".bak").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        log(f"{path.name} is damaged and has no good copy. Sync starts with new settings for it.")
+        return default
+    log(f"{path.name} is damaged. Its last good copy is used.")
+    return value
+
+
+def load_state(path: pathlib.Path) -> dict:
+    """An installation's state in its current shape."""
+    state = load_json(path, {})
+    if not isinstance(state, dict):
+        state = {}
+    schema.upgrade("state", state, path)
+    return state
 
 
 def save_json(path: pathlib.Path, value) -> None:
+    """Writes the file and then its copy, each flushed to disk before it takes the old one's place: a power
+    cut could otherwise leave a renamed but empty file. The copy holds the same text, so a token the
+    player removed does not stay behind in it."""
+    data = json.dumps(value, indent=2).encode("utf-8")
     tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(value, indent=2), encoding="utf-8")
-    tmp.replace(path)
+    for target in (path, path.with_suffix(".bak")):
+        with open(tmp, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        tmp.replace(target)
 
 
 def find_game(given: str | None) -> pathlib.Path:
@@ -163,11 +195,40 @@ def console_login(config: dict) -> int:
 
 # GitHub
 
+MAX_WAIT = 3600
+
+
+def wait_of(exc: BaseException) -> float:
+    """Seconds the server asked to be left alone for with this error, 0 when it did not."""
+    asked = getattr(exc, "retry_after", None)
+    if asked is not None:
+        return asked
+    if not isinstance(exc, urllib.error.HTTPError) or exc.code not in (403, 429, 503):
+        return 0
+    headers = exc.headers or {}
+    try:
+        if headers.get("Retry-After"):
+            return min(max(int(headers["Retry-After"]), 1), MAX_WAIT)
+        if headers.get("X-RateLimit-Remaining") == "0":
+            return min(max(int(headers["X-RateLimit-Reset"]) - time.time() + 1, 1), MAX_WAIT)
+    except (KeyError, TypeError, ValueError):
+        pass
+    return 60 if exc.code == 429 else 0  # GitHub: wait at least a minute when it names no time
+
+
 class GitHub:
+    PAUSE = 1  # seconds between two writes, as GitHub asks of its clients
+
     def __init__(self, repo: str, token: str | None):
         self.repo, self.token = repo, token
+        self.wrote = None
 
     def request(self, method: str, path: str, value=None, hops: int = 2):
+        if method != "GET":
+            early = self.PAUSE - (time.monotonic() - self.wrote) if self.wrote is not None else 0
+            if early > 0:
+                time.sleep(early)
+            self.wrote = time.monotonic()
         data = json.dumps(value).encode() if value is not None else None
         req = urllib.request.Request(API + path, data=data, method=method)
         req.add_header("Accept", "application/vnd.github+json")
@@ -198,6 +259,11 @@ class GitHub:
 
     def create_issue(self, title: str, body: str) -> dict:
         return self.request("POST", f"/repos/{self.repo}/issues", {"title": title, "body": body})
+
+    def find_issue(self, title: str, gist_id: str) -> dict | None:
+        """The issue already made for this gist, when the answer to create_issue was lost."""
+        recent = self.request("GET", f"/repos/{self.repo}/issues?state=all&sort=created&direction=desc&per_page=100")
+        return next((i for i in recent or [] if i.get("title") == title and gist_id in (i.get("body") or "")), None)
 
     def issue(self, number: int) -> dict:
         return self.request("GET", f"/repos/{self.repo}/issues/{number}")
@@ -293,6 +359,7 @@ def shareable_scans(game: pathlib.Path, state: dict, paths=None):
     done = set(state.setdefault("uploaded", []))
     done.update(state.get("receipts", {}))
     done.update(entry.get("scan") for entry in state.get("pending", []))
+    done.update(state.get("parked", {}))
     for path in saved_variable_files(game) if paths is None else paths:
         try:
             scans = ffscan.scans_from_saved_variables(raw_section(path), skip=done, parse=False)
@@ -351,36 +418,97 @@ def mark_uploaded(state: dict, ident: str, digest: str | None = None) -> None:
         state.setdefault("receipts", {})[ident] = {"at": now, "sha256": digest}
 
 
+def park(state: dict, ident: str, when: str, why: str) -> None:
+    """Sets aside a scan that can never be shared as it is, so the ones after it go out."""
+    parked = state.setdefault("parked", {})
+    parked[ident] = {"at": int(time.time()), "why": why[:300]}
+    while len(parked) > 100:
+        del parked[next(iter(parked))]
+    log(f"The scan {ident} from {when} cannot be shared: {why}. The others go on; Sync now tries it again.")
+
+
+def send(hub: GitHub, state: dict, scan, ident: str, when: str, client: str, packed: bytes, parts: dict,
+         checkpoint) -> int:
+    """Uploads one scan and returns its issue number. Each step is written down before the next one, so a
+    lost answer or a closed Sync goes on with the same gist and does not open a second issue."""
+    sending = state.setdefault("sending", {})
+    title = f"Scan upload: {scan.scope} {scan.at}"
+    step, issue = sending.get(ident), None
+    if step:
+        issue = hub.find_issue(title, step["gist"])
+    else:
+        gist = hub.create_gist(f"Forever Flip scan of {scan.scope}, {when}", parts)
+        step = sending[ident] = {"gist": gist["id"], "sha256": hashlib.sha256(packed).hexdigest(),
+                                 "at": int(time.time())}
+        checkpoint()
+    try:
+        number = (issue or hub.create_issue(title, issue_body(scan, step["sha256"], step["gist"], client)))["number"]
+    except BaseException as exc:
+        # No answer, or a fault of the server: the issue may exist. Anything else made none.
+        unknown = exc.code >= 500 if isinstance(exc, urllib.error.HTTPError) else isinstance(exc, (OSError, HTTPException))
+        if not unknown:
+            del sending[ident]
+            try:
+                hub.delete_gist(step["gist"])
+            except (HTTPException, OSError):
+                state.setdefault("gists_to_delete", []).append(step["gist"])
+        raise
+    state.setdefault("pending", []).append({"issue": number, "gist": step["gist"], "scan": ident})
+    mark_uploaded(state, ident, step["sha256"])
+    del sending[ident]
+    checkpoint()
+    return number
+
+
 def upload_new_scans(game: pathlib.Path, hub: GitHub, state: dict, paths=None, checkpoint=None) -> None:
+    checkpoint = checkpoint or (lambda: None)
     client = client_line(game)
     _prune_receipts(state)
+    for ident, step in list(state.get("sending", {}).items()):
+        if time.time() - step.get("at", 0) > RECEIPT_TTL:  # the scan is too old to share now
+            state.setdefault("gists_to_delete", []).append(state["sending"].pop(ident)["gist"])
+    for ident in [i for i in state.get("failed", {}) if time.time() - scan_time(i) > RECEIPT_TTL]:
+        del state["failed"][ident]
+    try:
+        _upload_scans(game, hub, state, paths, checkpoint, client)
+    finally:
+        for name in ("sending", "failed"):
+            if not state.get(name):
+                state.pop(name, None)
+
+
+def _upload_scans(game, hub, state, paths, checkpoint, client) -> None:
     scans = auctions = size = 0
+    held = None  # the error of a scan that fails every time, shown once the others are out
     if state.get("upload_backlog"):
         paths = None
     for scan, ident, when in shareable_scans(game, state, paths):
         if scans and (scans >= SCAN_BATCH or auctions + len(scan.rows) > ROW_BATCH or size >= BYTE_BATCH):
             state["upload_backlog"] = True
             return
-        packed, parts = package(scan)
+        try:
+            packed, parts = package(scan)
+        except ValueError as exc:
+            park(state, ident, when, str(exc))
+            continue
         if scans and size + len(packed) > BYTE_BATCH:
             state["upload_backlog"] = True
             return
-        digest = hashlib.sha256(packed).hexdigest()
-        gist = hub.create_gist(f"Forever Flip scan of {scan.scope}, {when}", parts)
+        failed = state.setdefault("failed", {})
         try:
-            issue = hub.create_issue(f"Scan upload: {scan.scope} {scan.at}", issue_body(scan, digest, gist["id"], client))
-            number = issue["number"]
-        except BaseException:
-            # Any failure, not only a network one: an answer without an issue number left the gist.
-            try:
-                hub.delete_gist(gist["id"])
-            except (HTTPException, OSError):
-                state.setdefault("gists_to_delete", []).append(gist["id"])
-            raise
-        state.setdefault("pending", []).append({"issue": number, "gist": gist["id"], "scan": ident})
-        mark_uploaded(state, ident, digest)
-        if checkpoint:
-            checkpoint()
+            number = send(hub, state, scan, ident, when, client, packed, parts, checkpoint)
+        except urllib.error.HTTPError as exc:
+            if exc.code in (413, 422):
+                failed.pop(ident, None)
+                park(state, ident, when, describe(exc))
+                continue
+            failed[ident] = failed.get(ident, 0) + 1
+            # The third time it may be this scan and not GitHub: the next one tells.
+            if held is not None or failed[ident] < 3 or wait_of(exc):
+                raise
+            held = exc
+            continue
+        failed.pop(ident, None)
         log(f"Shared the scan of {scan.scope} from {when}: {len(scan.rows)} auctions, "
             f"{len(packed) // 1024} KB (issue #{number}).")
         scans += 1
@@ -388,6 +516,8 @@ def upload_new_scans(game: pathlib.Path, hub: GitHub, state: dict, paths=None, c
         size += len(packed)
         del parts, packed, scan
     state.pop("upload_backlog", None)
+    if held is not None:
+        raise held
 
 
 def upload_outcome(answer: str) -> str:
@@ -460,7 +590,8 @@ def follow_uploads(hub: GitHub, state: dict) -> None:
     Drop missing issues (404 or 410) and retry other read failures on the next pass.
     """
     waiting = []
-    for item in state.get("pending", []):
+    pending = state.get("pending", [])
+    for place, item in enumerate(pending):
         if not item.get("issue"):
             continue  # nothing to follow without an issue
         try:
@@ -474,6 +605,9 @@ def follow_uploads(hub: GitHub, state: dict) -> None:
                 log(f"Scan {item['scan']}: its issue #{item['issue']} is gone; it is not followed any more.")
                 remember_outcome(state, item["scan"], "closed", f"issue #{item['issue']} is gone")
                 continue
+            if wait_of(exc):  # over GitHub's limit: the other questions would only prolong it
+                state["pending"] = waiting + pending[place:]
+                raise
             waiting.append(item)
             log(f"Scan {item['scan']}: cannot read issue #{item['issue']} now ({describe(exc)}).")
             continue
@@ -489,13 +623,17 @@ def delete_gists(hub: GitHub, state: dict) -> None:
     """Deletes the gists of finished uploads. One that cannot be deleted now (no connection, GitHub
     busy) is tried again at the next pass: dropped after one failure, the scan stayed in the
     player's account for good."""
-    left = []
+    left, limited = [], False
     for gist_id in dict.fromkeys(state.get("gists_to_delete") or []):
+        if limited:
+            left.append(gist_id)
+            continue
         try:
             hub.delete_gist(gist_id)
         except (HTTPException, OSError) as exc:
             if not (isinstance(exc, urllib.error.HTTPError) and exc.code == 404):
                 left.append(gist_id)
+                limited = wait_of(exc) > 0
                 log(f"Could not delete the upload gist {gist_id} now ({describe(exc)}); it is tried again later.")
     if left:
         state["gists_to_delete"] = left
@@ -562,14 +700,27 @@ def market_path(market: str, file: str) -> str:
     return f"{market}/{file}" if market else file
 
 
+_SHARED: dict[str, tuple[str, str]] = {}  # url: (ETag, text) of the last download
+
+
 def fetch_shared(repo: str, path: str) -> str | None:
-    """A file under shared/ of the data repository, or None when it has none."""
+    """A file under shared/ of the data repository, or None when it has none. One that has not changed since
+    the last pass (they are megabytes, asked for every 15 minutes) is not downloaded again."""
     url = RAW_URL.format(repo=repo, file=path)
     req = urllib.request.Request(url, headers={"User-Agent": f"ForeverFlipSync/{VERSION}"})
+    known = _SHARED.get(url)
+    if known:
+        req.add_header("If-None-Match", known[0])
     try:
         with urllib.request.urlopen(req, timeout=60) as resp:
-            return resp.read().decode("utf-8")
+            text = resp.read().decode("utf-8")
+            tag = getattr(resp, "headers", {}).get("ETag")
+            if isinstance(tag, str):
+                _SHARED[url] = (tag, text)
+            return text
     except urllib.error.HTTPError as exc:
+        if exc.code == 304 and known:
+            return known[1]
         if exc.code == 404:
             return None
         raise
@@ -715,6 +866,8 @@ def check_helper(config: dict, fetch=None, exe=None) -> dict:
 def addon_pass(game: pathlib.Path, config: dict, install: bool | None = None) -> dict | None:
     """Looks for a newer release and installs it when updates are automatic (or `install`)."""
     automatic, _ = addon_settings(config)
+    if addon_update.recover(game):
+        log("The last addon update was interrupted. The previous version of Forever Flip is back in place.")
     status = check_addon(game, config)
     release = status["release"]
     if release is None:
@@ -743,7 +896,7 @@ def update_retry(failures: int) -> int:
 # Main loop
 
 class SyncError(RuntimeError):
-    pass
+    retry_after = 0.0  # seconds the server asked for (wait_of)
 
 
 def describe(exc: BaseException) -> str:
@@ -768,7 +921,7 @@ def run_once(game: pathlib.Path, repo: str, state: dict, token: str | None, uplo
                 "known region are); it keeps its scans to itself.")
             state["other_game"] = True
         return None
-    errors = []
+    errors, wait = [], 0.0
     if upload:
         if token:
             progress("Uploading scans and journal entries…")
@@ -778,6 +931,7 @@ def run_once(game: pathlib.Path, repo: str, state: dict, token: str | None, uplo
                 upload_new_scans(game, hub, state, paths=paths, checkpoint=checkpoint)
             except (HTTPException, OSError, ValueError) as exc:
                 errors.append(f"Sharing: {describe(exc)}")
+                wait = wait_of(exc)
         elif not state.get("warned"):
             log("Sign in with GitHub under Data sources to share scans (or run with --login). "
                 "Community downloads still work.")
@@ -814,9 +968,12 @@ def run_once(game: pathlib.Path, repo: str, state: dict, token: str | None, uplo
             exchange["scopes"] = report
         except (HTTPException, OSError, ValueError) as exc:
             errors.append(f"Community download: {describe(exc)}")
+            wait = max(wait, wait_of(exc))
     if errors:
         exchange["error"], exchange["error_at"] = "; ".join(errors), int(time.time())
-        raise SyncError("; ".join(errors))
+        failure = SyncError("; ".join(errors))
+        failure.retry_after = wait
+        raise failure
     if download or (upload and token):  # something was exchanged
         exchange["ok_at"] = int(time.time())
         exchange.pop("error", None)
@@ -973,6 +1130,7 @@ class SyncSession:
         self.last_seen = {}
         self.next_download = self.next_follow = self.retry_at = 0.0
         self.failures = 0
+        self.site_wait = 0.0  # seconds the site asked to be left alone for
         self._progress = lambda _message: None
 
     def refresh_credentials(self, config, force=False):
@@ -1048,6 +1206,7 @@ class SyncSession:
                                       agent=f"ForeverFlipSync/{VERSION}", progress=progress or self._progress,
                                       price_report=report)
         except (site_link.LinkError, HTTPException, OSError, ValueError) as exc:
+            self.site_wait = wait_of(exc)
             log(f"Site: {self.site_failure(folder, exc)}.")
             return False
         if report:
@@ -1081,6 +1240,8 @@ class SyncSession:
 
     def sync(self, force=False, progress=None):
         self._progress = progress or (lambda _message: None)
+        if force:
+            self.state.pop("parked", None)
         before = self.fingerprint()
         # A roster change or removed account refreshes prices. Only changed saves can add scans.
         changed = [pathlib.Path(path) for path, stamp in before.items()
@@ -1093,11 +1254,11 @@ class SyncSession:
                              paths=None if force else changed, download=download,
                              checkpoint=lambda: save_json(self.state_path, self.state), config=self.config,
                              progress=progress)
-        except (HTTPException, OSError, ValueError, SyncError):
+        except (HTTPException, OSError, ValueError, SyncError) as exc:
             # 30 s, then twice as long each time: GitHub down or over its limit is not asked every
-            # half minute for hours.
+            # half minute for hours. A time it names itself counts when it is longer.
             self.failures += 1
-            self.retry_at = time.monotonic() + min(30 * 2 ** (self.failures - 1), 900)
+            self.retry_at = time.monotonic() + max(min(30 * 2 ** min(self.failures - 1, 5), 900), wait_of(exc))
             # The private site has its own server. A GitHub outage must not delay it.
             if download:
                 self.site_pass()
@@ -1109,7 +1270,7 @@ class SyncSession:
             if download:
                 # Keep the community progress, but report a failed site transfer to the GUI and --once.
                 if self.site_pass() is False:
-                    self.next_download = time.monotonic() + 60
+                    self.next_download = time.monotonic() + max(60, self.site_wait)
                     raise SyncError("Site sync failed")
                 # Just after an upload the data repository has not published it yet: look again soon
                 # instead of a quarter of an hour later.
@@ -1118,6 +1279,25 @@ class SyncSession:
             return count
         finally:
             save_json(self.state_path, self.state)
+            self.backup_saves()
+
+    def backup_saves(self):
+        """A dated copy of the saved game data, when the player switched it on."""
+        if not self.config.get("backup_saves"):
+            return
+        try:
+            made = saves_backup.keep(saved_variable_files(self.game), self.state_path.parent / "saves-backup" /
+                                     self.state_path.stem)
+        except (OSError, ValueError) as exc:
+            log(f"The saved game data was not copied: {describe(exc)}.")
+        else:
+            if made:
+                log(f"Copied the saved game data to {made}.")
+
+    def woke(self):
+        """The PC slept: what failed before, or was due meanwhile, is asked for at once."""
+        self.retry_at = self.next_download = self.next_follow = 0.0
+        self.failures = 0
 
 
 def site_prices_due(state: dict, now: float | None = None) -> bool:
@@ -1285,7 +1465,7 @@ def main(argv=None) -> int:
     window = (not (args.site_prices or args.once or args.console or args.update_addon or args.login or args.logout)
               and (args.gui or args.tray or os.name == "nt"))
     if window or args.login or args.logout:
-        return _main(args)  # the window takes the lock itself; signing in or out writes no state
+        return _logged(args)  # the window takes the lock itself; signing in or out writes no state
     # A console run shares config.json and the state with the window: two copies uploaded every scan
     # twice and wrote the same temporary files at once. Only one copy runs, as the window does.
     instance = single_instance.Instance()
@@ -1294,9 +1474,21 @@ def main(argv=None) -> int:
             log("Forever Flip Sync is running already (the window or the tray). Quit it first, or use "
                 "its Sync now; two copies would share one state file.")
             return 1
-        return _main(args, instance)
+        return _logged(args, instance)
     finally:
         instance.close()
+
+
+def _logged(args, instance=None) -> int:
+    """_main with Sync's log file open."""
+    sync_log.start(config_dir(), VERSION)
+    try:
+        return _main(args, instance)
+    except Exception as error:
+        sync_log.caught(error)
+        raise
+    finally:
+        sync_log.stop()
 
 
 def _main(args, instance=None) -> int:
@@ -1308,7 +1500,7 @@ def _main(args, instance=None) -> int:
         config["beta"] = bool(args.beta)
         config["beta_by_user"] = True
         save_json(folder / "config.json", config)
-    if profiles.migrate(config):
+    if schema.upgrade("config", config, folder / "config.json"):
         save_json(folder / "config.json", config)
     if args.login:
         return console_login(config)
@@ -1344,9 +1536,7 @@ def _main(args, instance=None) -> int:
     save_json(folder / "config.json", config)
     repo = args.repo or config.get("repo") or DEFAULT_REPO
     state_path = profiles.state_path(folder, install)
-    state = load_json(state_path, {})
-    if not isinstance(state, dict):
-        state = {}
+    state = load_state(state_path)
     if args.site_prices:
         try:
             session = SyncSession(game, repo, state, state_path, None, False, config, download_only=True)

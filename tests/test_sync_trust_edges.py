@@ -8,6 +8,7 @@ import tempfile
 import time
 import unittest
 
+from _setup import known_uploader
 from test_sync import make_scan, market
 from test_sync_pipeline import ArchiveHub
 
@@ -60,6 +61,36 @@ class ConfirmTests(unittest.TestCase):
         hub.add_upload(make_scan(self.now - 3000, market()), 'Alice', 1)
         hub.add_upload(make_scan(self.now - 60, market([(3, 5, 333)])), 'Alice', 2)
         self.assertEqual(self.statuses(hub), {1: 'pending', 2: 'pending'})
+
+    def two_scans(self):
+        hub = ArchiveHub()
+        hub.add_upload(make_scan(self.now - 3000, market()), 'Alice', 1)
+        hub.add_upload(make_scan(self.now - 60, market([(3, 5, 333)])), 'Bob', 2)
+        return hub
+
+    def test_two_newcomers_do_not_confirm_each_other(self):
+        hub = self.two_scans()
+        self.assertEqual(self.statuses(hub), {1: 'pending', 2: 'pending'})
+        self.now += 25 * 3600
+        self.assertEqual(self.statuses(hub), {1: 'unconfirmed', 2: 'unconfirmed'})
+
+    def test_an_uploader_known_for_days_confirms_a_newcomer(self):
+        known_uploader(self.data, 'Bob', self.now)
+        found = self.statuses(self.two_scans())
+        self.assertEqual((found[1], found[2]), ('confirmed', 'confirmed'))
+
+    def test_an_old_disputed_scan_vouches_for_nobody(self):
+        known_uploader(self.data, 'Bob', self.now, status='disputed')
+        found = self.statuses(self.two_scans())
+        self.assertEqual((found[1], found[2]), ('pending', 'pending'))
+
+    def test_a_known_uploader_who_comes_later_confirms_a_waiting_newcomer(self):
+        hub = self.two_scans()
+        self.statuses(hub)
+        known_uploader(self.data, 'Carol', self.now)
+        hub.add_upload(make_scan(self.now - 30, market([(4, 5, 444)])), 'Carol', 3)
+        found = self.statuses(hub)
+        self.assertEqual([found[n] for n in (1, 2, 3)], ['confirmed'] * 3)
 
 
 class AgreeingTests(unittest.TestCase):

@@ -197,6 +197,10 @@ working. The site address is unchanged.
 | `game_location.py` | Finding and checking the WoW Forever installation |
 | `addon_update.py`, `self_update.py` | Addon updates from GitHub releases; updating the helper itself |
 | `github_login.py` | GitHub device-flow sign-in, token kept encrypted for the Windows user |
+| `sync_log.py` | The log file `logs/sync.log`, what is taken out of it, and the hooks for errors nobody caught |
+| `diagnostics.py` | The zip for a bug report and the link to the filled-in form |
+| `saves_backup.py` | Daily copies of `ForeverFlip.lua`, off until switched on |
+| `schema.py` | Numbered upgrades of the settings and state files |
 | `profiles.py`, `autostart.py`, `single_instance.py` | Several game copies, start with Windows, one running copy |
 | `aggregate.py` | The aggregator, run by the data repository's workflow |
 | `assets/` | The design system "Quiet Terminal 2.0", `theme/` tokens, `icons/` SVG, `app/` and `tray/` icons, `textures/` and `app-icon.ico` |

@@ -103,7 +103,9 @@ def main():
                '--add-data', f'{edition_file}{os.pathsep}.',
                '--icon', str(ROOT/'assets/app-icon.ico'),
                # the tray icon (sync/tray.py): pystray picks its Windows backend at run time
-               '--hidden-import', 'pystray._win32']
+               '--hidden-import', 'pystray._win32',
+               # Sync shows no AVIF pictures, and Pillow's decoder for them is 4 MB.
+               '--exclude-module', 'PIL._avif']
     # Include only this build's notices, even when reusing an output directory.
     for filename in notices:
         command += ['--add-data', f'{output/"LICENSES"/filename}{os.pathsep}LICENSES']

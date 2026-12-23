@@ -85,6 +85,7 @@ class SignedOut(LinkError):
 
 
 class Busy(LinkError):
+    retry_after = 0  # seconds the site asked for
     """The site cannot answer now (too many requests, or an error of its own); it may in a while."""
 
 
@@ -171,10 +172,24 @@ def _call(site: str, path: str, body=None, token: str | None = None, agent: str 
         if exc.code == 401 and token:
             raise SignedOut("the site no longer knows this helper; sign in to the site again") from exc
         if exc.code == 429:
-            raise Busy("the site is busy; try again in a few minutes") from exc
+            raise _busy(exc, "the site is busy; try again in {}") from exc
         if exc.code == 503 and path.startswith("/api/sync/free?") and "being prepared" in _refusal(exc):
             raise Preparing("the site is still preparing these prices; try again in a minute") from exc
-        raise (Busy if exc.code >= 500 else LinkError)(f"the site answered {exc.code} {exc.reason}") from exc
+        if exc.code >= 500:
+            raise _busy(exc, f"the site answered {exc.code} {exc.reason}") from exc
+        raise LinkError(f"the site answered {exc.code} {exc.reason}") from exc
+
+
+def _busy(exc: urllib.error.HTTPError, text: str) -> Busy:
+    """Busy with the wait the site named; its {} becomes that time in words."""
+    try:
+        wait = min(max(int((exc.headers or {}).get("Retry-After") or 0), 0), 3600)
+    except ValueError:
+        wait = 0
+    minutes = -(-wait // 60)
+    error = Busy(text.replace("{}", f"{minutes} minute{'s' if minutes > 1 else ''}" if wait else "a few minutes"))
+    error.retry_after = wait
+    return error
 
 
 def _refusal(exc: urllib.error.HTTPError) -> str:

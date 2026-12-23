@@ -1,5 +1,48 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Sync keeps a small log file.** `logs/sync.log` in its settings folder (`%APPDATA%\ForeverFlipSync`) holds the last
+  lines of the window and the details of a crash, so a problem from last night can still be read. It stays on your PC and
+  leaves out your Windows user name, game account, characters, GitHub login and tokens.
+- **A new Sync is tried before it replaces yours.** After the download it starts once in the background and checks itself.
+  If it cannot run on your PC, the version you have stays.
+- **A new Sync that keeps breaking off is taken back.** If it ends within a minute twice in a row, the third start brings
+  the previous version back.
+- **Copy saved game data daily** is a switch in the settings, off by default. Sync then keeps the last five copies of
+  `ForeverFlip.lua`, which holds your price history and journal. The last copy from before a sudden loss is kept as well.
+- **Report a problem** opens the bug form with your version filled in, and can write one zip with the log, the settings and
+  Sync's own check. The zip stays on your PC until you attach it, and leaves out names and tokens.
+
+### Changed
+
+- **A scan GitHub refuses no longer holds up the others.** It is put aside, the rest is shared, and the Sync now button tries it again.
+- **Sync waits as long as GitHub or the site asks** when there were too many requests, and tries again right after the PC
+  wakes up. A community file that has not changed is not downloaded again.
+- **Sync is about 5 MB smaller**, because a picture decoder it never uses is left out.
+
+### Fixed
+
+- **A lost answer from GitHub no longer shares the same scan twice.** Sync looks for the one it already made first.
+- **A power cut no longer costs you Sync's settings.** They are written to disk before the old file is replaced, and a copy
+  is read when the file is damaged. Before, Sync started as if it were new.
+- **An interrupted addon update repairs itself.** If the PC went off at the moment the folders were swapped, the game had
+  no Forever Flip. Sync now puts the previous version back at its next look for updates.
+
+### Community data
+
+- **A whole scan with impossible prices is held back even from a trusted player.** When more than a tenth of its prices are ten
+  times off the known ones, it is not published. None of the 85 published so far comes near that.
+- **Two new accounts can no longer confirm each other.** One of the players behind a scan has to be trusted or to have shared
+  a scan at least three days earlier.
+
+### Development
+
+- Python packages come from `requirements-lock.txt` by hash, for the tests and the build. CI also tries Python 3.14.
+- `schema.py` numbers the settings and state files, so a later version can change them step by step.
+
 ## [3.7.0](https://github.com/ErorNya/ForeverFlip/releases/tag/v3.7.0) - 2026-12-23
 
 **Forever Flip 0x37 + Sync 0xAE**

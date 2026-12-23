@@ -6,6 +6,7 @@ import tempfile
 import time
 import unittest
 
+from _setup import known_uploader
 from test_sync import FakeHub, aggregate, ffscan, make_scan
 
 
@@ -24,6 +25,7 @@ class HistoryTests(unittest.TestCase):
         (self.data / 'registry').mkdir()
         (self.data / 'registry' / 'uploaders.json').write_text('{"trusted": [], "banned": []}')
         self.now = int(time.time())
+        known_uploader(self.data, 'Alice', self.now)
         self.hub = FakeHub()
 
     def run_once(self, now=None):
@@ -63,6 +65,25 @@ class HistoryTests(unittest.TestCase):
         result = self.run_once()
         self.assertEqual(result['Bob']['status'], 'disputed')
         self.assertIsNone(self.published(self.now - 60))
+
+    def trust(self, name):
+        (self.data / 'registry' / 'uploaders.json').write_text('{"trusted": ["%s"], "banned": []}' % name)
+
+    def test_a_trusted_scan_keeps_a_price_that_really_changed(self):
+        self.trust('Owner')
+        self.history()
+        self.hub.add_upload(make_scan(self.now - 60, big_market({3: 20, 4: 3, 5: 3})), 'Owner', 1)
+        self.assertEqual(self.run_once()['Owner']['status'], 'trusted')
+        self.assertIn('c:3', self.published(self.now - 60))
+
+    def test_a_trusted_scan_that_makes_no_sense_is_disputed(self):
+        self.trust('Owner')
+        self.history()
+        self.hub.add_upload(make_scan(self.now - 60, big_market({item: 20 for item in range(1, 6)})), 'Owner', 1)
+        result = self.run_once()['Owner']
+        self.assertEqual((result['status'], result['history']), ('disputed', {'compared': 30, 'off': 5}))
+        self.assertIsNone(self.published(self.now - 60))
+        self.assertIn('far from the community', self.hub.comments[1])
 
 
 if __name__ == '__main__':

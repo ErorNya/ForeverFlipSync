@@ -6,7 +6,8 @@ constant in the sources is not raised with every release, so comparing with it a
 the same build again and again. A source run (not frozen) is never replaced.
 
 The new build is downloaded next to the running one (ForeverFlipSync.exe.new), refused unless its
-SHA-256 is the one GitHub published, and can be cancelled while it downloads. Windows does not let a
+SHA-256 is the one GitHub published, and can be cancelled while it downloads. It is then started once with
+--self-test: a build that cannot run on this PC never replaces the one that does. Windows does not let a
 running program be overwritten, but it can be renamed: install() renames the running file to
 ForeverFlipSync.exe.old and moves the new one in its place, putting the old one back when that
 fails. The new build runs from the next start; the .old file is removed then. The settings live in
@@ -16,9 +17,12 @@ the helper's config folder (%APPDATA%) and are not touched.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import pathlib
+import subprocess
 import sys
+import tempfile
 import urllib.request
 
 import addon_update
@@ -26,6 +30,7 @@ import addon_update
 ASSET = "ForeverFlipSync.exe"
 MAX_EXE = 200 * 1024 * 1024
 CHUNK = 256 * 1024
+START_LIMIT = 120  # seconds; an antivirus may read the whole new file first
 HOSTS = ("https://github.com/", "https://objects.githubusercontent.com/")
 
 
@@ -128,6 +133,25 @@ def download(release: dict, target: pathlib.Path, agent: str, opener=urllib.requ
     return target
 
 
+def check_starts(new: pathlib.Path) -> None:
+    """Runs the new build's own --self-test (its window, TLS and files); UpdateError unless it passes."""
+    with tempfile.TemporaryDirectory(prefix="ffsync-check-", ignore_cleanup_errors=True) as folder:
+        report = pathlib.Path(folder) / "report.json"
+        try:
+            # A onefile build started by another one must unpack its own files.
+            done = subprocess.run([str(new), "--self-test", "--self-test-report", str(report)],
+                                  env={**os.environ, "PYINSTALLER_RESET_ENVIRONMENT": "1"},
+                                  stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                  timeout=START_LIMIT, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            result = json.loads(report.read_text(encoding="utf-8"))
+            if done.returncode == 0 and result.get("ok") is True:
+                return
+            reason = result.get("error") or f"it ended with code {done.returncode}"
+        except (OSError, ValueError, AttributeError, subprocess.SubprocessError) as exc:
+            reason = "it took too long" if isinstance(exc, subprocess.TimeoutExpired) else str(exc)
+    raise addon_update.UpdateError(f"the new Sync did not pass its start check on this PC, so this one keeps running ({reason})")
+
+
 def install(exe: pathlib.Path, new: pathlib.Path) -> pathlib.Path:
     """Puts the checked `new` file in place of the running `exe`; returns the kept .old file."""
     exe, new = pathlib.Path(exe), pathlib.Path(new)
@@ -147,11 +171,40 @@ def install(exe: pathlib.Path, new: pathlib.Path) -> pathlib.Path:
     return old
 
 
+RUNS_WELL = 60  # seconds with its window open, after which a new build has proved itself
+
+
+def starting(exe: pathlib.Path | None) -> bool:
+    """Counts the starts of a new build until cleanup() says it ran well. At the third one both before it
+    broke off, so the previous build is put back; True then: start `exe` again and end this one."""
+    if exe is None:
+        return False
+    old, starts, bad = (exe.with_name(exe.name + end) for end in (".old", ".starts", ".bad"))
+    if not old.is_file():
+        return False
+    try:
+        before = len(starts.read_bytes()) if starts.is_file() else 0
+        if before < 2:
+            starts.write_bytes(b"." * (before + 1))
+            return False
+        bad.unlink(missing_ok=True)
+        exe.rename(bad)
+        try:
+            old.rename(exe)
+        except OSError:
+            bad.rename(exe)
+            return False
+        starts.unlink(missing_ok=True)
+        return True
+    except OSError:
+        return False  # a folder that cannot be written: the new build simply goes on
+
+
 def cleanup(exe: pathlib.Path | None) -> None:
-    """Removes what an update left behind; called at start."""
+    """Removes what an update left behind; called once the running build has shown it works."""
     if exe is None:
         return
-    for leftover in (exe.with_name(exe.name + ".old"), exe.with_name(exe.name + ".new.part")):
+    for leftover in (exe.with_name(exe.name + end) for end in (".old", ".new.part", ".starts", ".bad")):
         try:
             leftover.unlink()
         except OSError:
@@ -160,10 +213,13 @@ def cleanup(exe: pathlib.Path | None) -> None:
 
 def update(release: dict, exe: pathlib.Path, agent: str, opener=urllib.request.urlopen,
            cancelled=lambda: False, progress=None) -> dict:
-    """Download, check and install; {version, restart: True}. The running build goes on until restart."""
+    """Download, check, try and install; {version, restart: True}. The running build goes on until restart."""
     new = exe.with_name(exe.name + ".new")
     download(release, new, agent, opener=opener, cancelled=cancelled, progress=progress)
     try:
+        check_starts(new)
+        if cancelled():
+            raise Cancelled()
         install(exe, new)
     finally:
         try:

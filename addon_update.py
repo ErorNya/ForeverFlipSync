@@ -250,6 +250,17 @@ def backup(folder: pathlib.Path, backups: pathlib.Path, version: str | None,
     return target
 
 
+def recover(game: pathlib.Path) -> bool:
+    """Puts the previous version back when an update was cut off between its two renames (the power went,
+    Sync was ended): the game would start without the addon. True when it did."""
+    folder = addon_folder(game)
+    old = folder.parent / f".{ADDON}-old"
+    if folder.exists() or not (old / f"{ADDON}.toc").is_file():
+        return False
+    old.rename(folder)
+    return True
+
+
 def install(game: pathlib.Path, release: dict, backups: pathlib.Path, agent: str) -> dict:
     """Downloads, checks and installs `release`. Returns {version, previous, restart}: restart is
     True when files were added or removed (the game reads new files only at a restart)."""
@@ -261,6 +272,7 @@ def install(game: pathlib.Path, release: dict, backups: pathlib.Path, agent: str
     addons = folder.parent
     if not addons.is_dir():
         raise UpdateError("the game has no Interface/AddOns folder")
+    recover(game)  # before the leftovers go: they can hold the only copy
     previous = installed_version(game)
     before = {p.relative_to(folder).as_posix() for p in folder.rglob("*") if p.is_file()} if folder.is_dir() else set()
     staging = addons / f".{ADDON}-update"

@@ -146,6 +146,7 @@ class UploadRetryTests(unittest.TestCase):
         self.hub = Mock()
         self.hub.create_gist.return_value = {'id': 'gist-id'}
         self.hub.create_issue.return_value = {'number': 42}
+        self.hub.find_issue.return_value = None
         self.state = {}
 
     def upload(self):

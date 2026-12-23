@@ -23,6 +23,7 @@ from tkinter import filedialog, font as tkfont, messagebox
 
 import addon_update
 import autostart
+import diagnostics
 import edition
 import github_login
 import installer
@@ -30,7 +31,9 @@ import site_link
 import single_instance
 import smooth
 import svgicon
+import sync_log
 import profiles
+import schema
 import self_update
 import theme
 import tray
@@ -1092,7 +1095,7 @@ class SyncWindow:
         self.root, self.args, self.config, self.folder, self.core = root, args, config, folder, core
         self.portable = installer.portable_data_dir() is not None
         self.events = queue.Queue()
-        if profiles.migrate(config):  # a single "game" becomes the first of the installations
+        if schema.upgrade('config', config, folder/'config.json'):
             try:
                 core.save_json(folder/'config.json', config)
             except OSError:
@@ -1138,6 +1141,8 @@ class SyncWindow:
         self.tone_name = 'idle'
         # On unless the player switched it off (a saved False is kept).
         self.tray_on = tk.BooleanVar(value=bool(config.get('tray', True)))
+        self.backup_on = tk.BooleanVar(value=bool(config.get('backup_saves', False)))
+        self.last_poll = time.time()
         self.tray_key = ('idle', theme.taskbar_theme())
         self.tray = tray.Tray(tray_icons(*self.tray_key), lambda what: self.events.put(('tray', what)))
         self.quitting = False  # Quit from the tray: the window closes for good
@@ -1381,6 +1386,7 @@ class SyncWindow:
                                        self.site_auto_changed, f['switch'], s)
         for button in (self.auto_button, self.site_auto_button, self.tray_button):
             checks.add(button)
+        checks.add(Switch(checks, 'Copy saved game data daily', self.backup_on, self.backup_changed, f['switch'], s))
         if not self.portable:
             checks.add(self.autostart_button)
         if not tray.available():
@@ -1413,6 +1419,13 @@ class SyncWindow:
 
         # The activity log behind the footer's link.
         self.log_frame = tk.Frame(self.bg, bg=C.panel)
+        support = tk.Frame(self.log_frame, bg=C.panel)
+        support.pack(side='bottom', fill='x', padx=s(4), pady=(0, s(4)))
+        LinkButton(support, 'Report a problem', self.report_problem, f['link'], fg=C.accent_text, images=img,
+                   scale=s).pack(side='right')
+        self.diagnostics_link = LinkButton(support, 'Save a file for the report', self.save_diagnostics, f['link'],
+                                           fg=C.accent_text, images=img, scale=s)
+        self.diagnostics_link.pack(side='right', padx=(0, s(18)))
         self.output = tk.Text(self.log_frame, width=1, height=8, wrap='word', state='disabled', font=f['log'],
                               relief='flat', bg=C.panel, fg=C.muted, bd=0, padx=s(4), pady=s(14), highlightthickness=0,
                               insertbackground=C.text, selectbackground=C.accent_soft, selectforeground=C.text)
@@ -1660,7 +1673,7 @@ class SyncWindow:
                 self.log_item = c.create_window(0, 0, anchor='nw', window=self.log_frame)
             # never taller than the screen: the log gives way first
             room = root.winfo_screenheight() - s(110) - (bottom + s(12) + s(28))
-            log_h = max(s(76), min(s(190), room))
+            log_h = max(s(107), min(s(221), room))
             top = bottom + s(8)
             chamfered(c, margin + 0.5, top + 0.5, pw - 1, log_h - 1, cut, C.panel, C.panel_edge, tags='plate')
             c.coords(self.log_item, margin + cut, top + 1)
@@ -1736,6 +1749,43 @@ class SyncWindow:
 
     def open_discord(self):
         webbrowser.open(DISCORD)
+
+    def report_problem(self):
+        version = self.core.VERSION
+        webbrowser.open(diagnostics.problem_url(version, f'Sync {addon_update.sync_brand(version)}'))
+
+    def save_diagnostics(self):
+        """The log, the settings and Sync's own check in one zip, where the player chooses."""
+        target = filedialog.asksaveasfilename(title='Save a file for the report', parent=self.root,
+                                              defaultextension='.zip', filetypes=[('Zip file', '*.zip')],
+                                              initialfile='ForeverFlipSync-report.zip')
+        if not target:
+            return
+        config = copy.deepcopy(self.config)
+        state = self.core.load_json(self.state_file(), {}) if self.game else {}
+
+        def work():
+            try:
+                diagnostics.write(pathlib.Path(target), self.folder, config,
+                                  state if isinstance(state, dict) else {}, self.core)
+                self.core.log(f'Saved {target}. It names no account, character or realm; attach it to the report.')
+            except OSError as error:
+                self.core.log(f'The file for the report was not saved: {error}')
+        threading.Thread(target=work, daemon=True, name='diagnostics').start()
+
+    def backup_changed(self):
+        self.config['backup_saves'] = self.backup_on.get()
+        try:
+            self.core.save_json(self.folder/'config.json', self.config)
+        except OSError as error:
+            self.status.set(f'Could not save options: {error}')
+
+    def slept(self):
+        """Whether the PC slept since the last look: the clock moved on and nothing here ran."""
+        now = time.time()
+        last = getattr(self, 'last_poll', now)
+        self.last_poll = now
+        return now - last > 60
 
     def toggle_log(self):
         self.log_open = not self.log_open
@@ -1858,6 +1908,7 @@ class SyncWindow:
             try:
                 self.events.put(('addon', self.core.addon_pass(game, config, install=install)))
             except Exception as error:
+                sync_log.caught(error)
                 self.events.put(('addon_error', self.core.describe(error)))
         threading.Thread(target=work, daemon=True).start()
 
@@ -1922,6 +1973,7 @@ class SyncWindow:
             try:
                 self.events.put(('helper', self.core.check_helper(config)))
             except Exception as error:
+                sync_log.caught(error)
                 self.events.put(('helper_check_error', self.core.describe(error)))
         threading.Thread(target=work, daemon=True).start()
 
@@ -1985,6 +2037,7 @@ class SyncWindow:
             except self_update.Cancelled:
                 self.events.put(('helper_error', 'cancelled'))
             except Exception as error:
+                sync_log.caught(error)
                 self.events.put(('helper_error', self.core.describe(error)))
         threading.Thread(target=work, daemon=True).start()
 
@@ -2205,6 +2258,7 @@ class SyncWindow:
                     login = 'GitHub'
                 self.events.put(('signed_in', login))
             except Exception as error:
+                sync_log.caught(error)
                 self.events.put(('login_error', self.core.describe(error)))
         threading.Thread(target=work, daemon=True).start()
 
@@ -2261,6 +2315,7 @@ class SyncWindow:
                                'Signed out locally. Revoke the device on the site when back online.')
                     self.events.put(('site_left', message))
                 except Exception as error:
+                    sync_log.caught(error)
                     self.events.put(('site_leave_error', self.core.describe(error)))
             threading.Thread(target=leave, daemon=True).start()
             return
@@ -2277,6 +2332,7 @@ class SyncWindow:
                 site_link.save_token(self.folder, token)
                 self.events.put(('site_done', 'Linked to the site. Prices and plans come in at the next sync.'))
             except Exception as error:
+                sync_log.caught(error)
                 self.events.put(('site_done', f'Not linked to the site: {self.core.describe(error)}.'))
         threading.Thread(target=work, daemon=True).start()
 
@@ -2302,6 +2358,7 @@ class SyncWindow:
             except (GameNotFound, AmbiguousGame) as error:
                 self.events.put(('setup', error))
             except Exception as error:
+                sync_log.caught(error)
                 self.events.put(('setup', GameNotFound(str(error))))
         threading.Thread(target=work, daemon=True).start()
 
@@ -2448,9 +2505,8 @@ class SyncWindow:
                 current = session
                 if current is None:
                     path = self.state_file(game)
-                    state = self.core.load_json(path, {})
-                    current = self.core.SyncSession(game, self.core.DEFAULT_REPO, state if isinstance(state, dict) else {},
-                                                    path, None, False, self.config, download_only=True)
+                    current = self.core.SyncSession(game, self.core.DEFAULT_REPO, self.core.load_state(path), path,
+                                                    None, False, self.config, download_only=True)
                 try:
                     result = current.download_free_prices(
                         progress=lambda message: self.events.put(('sync_progress', message)))
@@ -2458,6 +2514,7 @@ class SyncWindow:
                     self.events.put(('community', self.core.community_report(current.state)))
                 self.events.put(('prices_done', result))
             except Exception as error:
+                sync_log.caught(error)
                 self.events.put(('prices_error', str(error)))
         threading.Thread(target=work, daemon=True).start()
 
@@ -2482,9 +2539,8 @@ class SyncWindow:
                 current = session
                 if current is None:
                     path = self.state_file(game)
-                    state = self.core.load_json(path, {})
-                    current = self.core.SyncSession(game, self.core.DEFAULT_REPO, state if isinstance(state, dict) else {},
-                                                    path, None, False, self.config, download_only=True)
+                    current = self.core.SyncSession(game, self.core.DEFAULT_REPO, self.core.load_state(path), path,
+                                                    None, False, self.config, download_only=True)
                 try:
                     result = current.download_site_prices(
                         progress=lambda message: self.events.put(('sync_progress', message)))
@@ -2492,6 +2548,7 @@ class SyncWindow:
                     self.events.put(('community', self.core.community_report(current.state)))
                 self.events.put(('prices_done', result))
             except Exception as error:
+                sync_log.caught(error)
                 self.events.put(('prices_error', str(error)))
         threading.Thread(target=work, daemon=True).start()
 
@@ -2509,9 +2566,7 @@ class SyncWindow:
                 session = self.session
                 if session is None:
                     state_path = self.state_file(game)
-                    state = self.core.load_json(state_path, {})
-                    if not isinstance(state, dict):
-                        state = {}
+                    state = self.core.load_state(state_path)
                     session = self.session = self.core.SyncSession(
                         game, self.args.repo or self.config.get('repo') or self.core.DEFAULT_REPO,
                         state, state_path, None, share, self.config, download_only=self.args.download_only)
@@ -2531,6 +2586,7 @@ class SyncWindow:
                     self.events.put(('community', self.core.community_report(session.state)))
                 self.events.put(('synced', count))
             except Exception as error:
+                sync_log.caught(error)
                 self.events.put(('error', str(error)))
         threading.Thread(target=work, daemon=True).start()
 
@@ -2727,6 +2783,12 @@ class SyncWindow:
         self.poll_job = self.root.after(250, self.poll)
         if getattr(self, 'instance', None) and self.instance.asked():
             self.show_window()
+        if SyncWindow.slept(self) and not self.busy:
+            if self.session is not None:
+                self.session.woke()
+            self.next_check = time.monotonic() + 5  # the network comes back a moment after the PC
+            if self.update_failures:
+                self.next_update = self.next_check
         handled, log_lines = 0, []
         while True:
             try:
@@ -2834,12 +2896,21 @@ def launch(args, config, folder, core):
             root.destroy()
         instance.close()
         return 0
-    self_update.cleanup(self_update.running_executable())  # what a finished self-update left behind
+    exe = self_update.running_executable()
+    if self_update.starting(exe):
+        sync_log.write('The new Sync stopped twice before it had run well, so the previous one is back.')
+        instance.close()
+        subprocess.Popen([str(exe), *sys.argv[1:]], close_fds=True,
+                         env={**os.environ, 'PYINSTALLER_RESET_ENVIRONMENT': '1'})
+        return 0
     root = tk.Tk()
+    root.report_callback_exception = sync_log.window_error
     window = SyncWindow(root, args, config, pathlib.Path(folder), core)
     window.instance = instance
+    root.after(self_update.RUNS_WELL * 1000, lambda: self_update.cleanup(exe))
     try:
         root.mainloop()
+        self_update.cleanup(exe)  # closed by the player, not by a fault
     finally:
         instance.close()
         core.LOG_SINK = None

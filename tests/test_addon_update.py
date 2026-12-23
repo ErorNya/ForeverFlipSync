@@ -180,6 +180,45 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(au.installed_version(self.game), '1.1.0')
         self.assertEqual((self.addon / 'Core.lua').read_text(), '-- old core')
 
+    def interrupted(self):
+        """The power went between the two renames: the old version waits beside an empty place."""
+        old = self.addon.parent / '.ForeverFlip-old'
+        self.addon.rename(old)
+        return old
+
+    def test_an_interrupted_update_gets_its_addon_back(self):
+        old = self.interrupted()
+        self.assertTrue(au.recover(self.game))
+        self.assertEqual(au.installed_version(self.game), '1.1.0')
+        self.assertFalse(old.exists())
+        self.assertFalse(au.recover(self.game))
+
+    def test_an_installed_addon_is_never_touched_by_the_recovery(self):
+        old = self.addon.parent / '.ForeverFlip-old'
+        old.mkdir()
+        (old / 'ForeverFlip.toc').write_text('## Version: 0.9.0\n', encoding='utf-8')
+        self.assertFalse(au.recover(self.game))
+        self.assertEqual(au.installed_version(self.game), '1.1.0')
+
+    def test_a_half_deleted_old_folder_is_not_brought_back(self):
+        (self.interrupted() / 'ForeverFlip.toc').unlink()
+        self.assertFalse(au.recover(self.game))
+        self.assertFalse(self.addon.exists())
+
+    def test_the_next_look_for_updates_brings_the_addon_back_even_offline(self):
+        self.interrupted()
+        with patch.object(au, 'fetch_releases', side_effect=OSError('offline')):
+            with self.assertRaises(OSError):
+                helper.addon_pass(self.game, {})
+        self.assertEqual(au.installed_version(self.game), '1.1.0')
+
+    def test_a_new_install_keeps_the_interrupted_one_until_it_succeeds(self):
+        self.interrupted()
+        with patch.object(au, 'backup', side_effect=OSError('disk full')):
+            with self.assertRaises(OSError):
+                self.install('1.2.0')
+        self.assertEqual(au.installed_version(self.game), '1.1.0')
+
     def test_only_the_last_two_backups_are_kept(self):
         for version in ['1.2.0', '1.2.1', '1.2.2']:
             self.install(version)

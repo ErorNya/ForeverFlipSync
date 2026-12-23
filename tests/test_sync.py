@@ -458,6 +458,8 @@ class AggregatorTests(unittest.TestCase):
         self.assertIn(('raw-' + time.strftime('%Y-%m-%d', time.gmtime(self.now - 60)), result[1]['name']), hub.archive)
 
     def test_other_scans_wait_for_a_confirming_scan(self):
+        from _setup import known_uploader
+        known_uploader(self.data, 'Alice', self.now)
         hub = FakeHub()
         hub.add_upload(make_scan(self.now - 3000, market()), 'Alice', 1)
         result = self.run_aggregator(hub, self.data, self.now)
@@ -472,6 +474,8 @@ class AggregatorTests(unittest.TestCase):
         self.assertEqual(len(self.summary()), 2)
 
     def test_a_lot_added_by_hand_is_not_published(self):
+        from _setup import known_uploader
+        known_uploader(self.data, 'Alice', self.now)
         hub = FakeHub()
         hub.add_upload(make_scan(self.now - 3000, market()), 'Alice', 1)
         # Mallory's scan lists a fake heap of cheap item 7 (sealed with the public algorithm).

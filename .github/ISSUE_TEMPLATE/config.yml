@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a problem with Sync
+    url: https://github.com/ErorNya/ForeverFlip/issues/new?template=bug_report.yml&area=Sharing+scans+%28in+game+or+Sync+helper%29
+    about: Sync and the addon share one list of reports. In Sync, Show activity has Report a problem, which fills in the version.
+  - name: Discord community · EN / UA
+    url: https://discord.gg/6MqMFwWHwx
+    about: Get help with Sync. Допомога із Sync.

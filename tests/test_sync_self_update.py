@@ -6,9 +6,11 @@ __import__('_setup')  # this repository and the addon's test helpers on the path
 import hashlib
 import io
 import pathlib
+import subprocess
 import tempfile
 import unittest
 import urllib.error
+from unittest.mock import patch
 
 import addon_update
 import foreverflip_sync as helper
@@ -78,6 +80,10 @@ class DownloadTests(unittest.TestCase):
         self.exe = self.folder / 'ForeverFlipSync.exe'
         self.exe.write_bytes(OLD)
         self.new = self_update.newer(RELEASES, False, '2.2.0')
+        # The builds here are a few bytes, not programs: starting one is tested on its own below.
+        starts = patch.object(self_update, 'check_starts')
+        self.starts = starts.start()
+        self.addCleanup(starts.stop)
 
     def opener(self, data):
         self.requests = []
@@ -99,6 +105,25 @@ class DownloadTests(unittest.TestCase):
         self.assertEqual(self.leftovers(), ['ForeverFlipSync.exe', 'ForeverFlipSync.exe.old'])
         self.assertEqual(seen[-1], (len(NEW), len(NEW)))
         self.assertEqual(self.requests[0].get_header('User-agent'), 'test')
+        self_update.cleanup(self.exe)
+        self.assertEqual(self.leftovers(), ['ForeverFlipSync.exe'])
+
+    def test_the_old_build_stays_until_the_new_one_has_run_well(self):
+        self_update.update(self.new, self.exe, 'test', opener=self.opener(NEW))
+        self.assertFalse(self_update.starting(self.exe))
+        self.assertIn('ForeverFlipSync.exe.old', self.leftovers())
+        self_update.cleanup(self.exe)
+        self.assertEqual(self.leftovers(), ['ForeverFlipSync.exe'])
+        self.assertFalse(self_update.starting(self.exe), 'without an update there is nothing to count')
+        self.assertEqual(self.leftovers(), ['ForeverFlipSync.exe'])
+
+    def test_after_two_starts_that_broke_off_the_old_build_comes_back(self):
+        self_update.update(self.new, self.exe, 'test', opener=self.opener(NEW))
+        self.assertFalse(self_update.starting(self.exe))
+        self.assertFalse(self_update.starting(self.exe))
+        self.assertTrue(self_update.starting(self.exe))
+        self.assertEqual(self.exe.read_bytes(), OLD)
+        self.assertFalse(self_update.starting(self.exe), 'the old build is not counted')
         self_update.cleanup(self.exe)
         self.assertEqual(self.leftovers(), ['ForeverFlipSync.exe'])
 
@@ -134,12 +159,56 @@ class DownloadTests(unittest.TestCase):
         self.assertEqual(self.exe.read_bytes(), OLD)
         self.assertEqual(self.leftovers(), ['ForeverFlipSync.exe'])
 
+    def test_a_build_that_does_not_start_never_replaces_the_running_one(self):
+        self.starts.side_effect = addon_update.UpdateError('it did not start')
+        with self.assertRaisesRegex(addon_update.UpdateError, 'did not start'):
+            self_update.update(self.new, self.exe, 'test', opener=self.opener(NEW))
+        self.assertEqual(self.exe.read_bytes(), OLD)
+        self.assertEqual(self.leftovers(), ['ForeverFlipSync.exe'])
+
+    def test_cancelling_during_the_start_check_keeps_the_build(self):
+        stop = []
+        self.starts.side_effect = lambda new: stop.append(True)
+        with self.assertRaises(self_update.Cancelled):
+            self_update.update(self.new, self.exe, 'test', opener=self.opener(NEW), cancelled=lambda: bool(stop))
+        self.assertEqual(self.exe.read_bytes(), OLD)
+
     def test_a_failed_swap_puts_the_running_build_back(self):
         missing = self.folder / 'ForeverFlipSync.exe.new'  # never written: the second rename fails
         with self.assertRaises(OSError):
             self_update.install(self.exe, missing)
         self.assertEqual(self.exe.read_bytes(), OLD)
         self.assertEqual(self.leftovers(), ['ForeverFlipSync.exe'])
+
+
+class StartCheckTests(unittest.TestCase):
+    """check_starts runs the build with --self-test and reads its report."""
+
+    def check(self, answer):
+        with patch.object(self_update.subprocess, 'run', side_effect=answer) as run:
+            self_update.check_starts(pathlib.Path('ForeverFlipSync.exe.new'))
+        return run
+
+    @staticmethod
+    def report(text, code=0):
+        def run(command, **options):
+            if text is not None:
+                pathlib.Path(command[command.index('--self-test-report') + 1]).write_text(text, encoding='utf-8')
+            return subprocess.CompletedProcess(command, code)
+        return run
+
+    def test_a_good_build_passes_as_a_program_of_its_own(self):
+        run = self.check(self.report('{"ok": true}'))
+        self.assertIn('--self-test', run.call_args.args[0])
+        # Without it PyInstaller takes the new build for a part of the running one.
+        self.assertEqual(run.call_args.kwargs['env']['PYINSTALLER_RESET_ENVIRONMENT'], '1')
+
+    def test_a_bad_answer_refuses_the_build(self):
+        for answer in (self.report('{"ok": false, "error": "no TLS"}', 1), self.report(None, 1), self.report('{', 0),
+                       self.report('{"ok": true}', 1), OSError('not a program'),
+                       subprocess.TimeoutExpired('x', 1)):
+            with self.subTest(answer=answer), self.assertRaisesRegex(addon_update.UpdateError, 'keeps running'):
+                self.check(answer)
 
 
 if __name__ == '__main__':

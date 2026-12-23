@@ -1,0 +1,7 @@
+# GitHub's own actions may be named by their version; everyone else's by commit.
+rules:
+  unpinned-uses:
+    config:
+      policies:
+        "actions/*": ref-pin
+        "*": hash-pin

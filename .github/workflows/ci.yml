@@ -25,7 +25,14 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
+        python: ["3.12"]
+        # The release is built on 3.12, whose Windows installers ended with 3.12.10. This tries the same
+        # tests and build on 3.14 before the release moves there; nothing from it is published.
+        include:
+          - os: windows-latest
+            python: "3.14"
     runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.python != '3.12' }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -40,14 +47,13 @@ jobs:
 
       - uses: actions/setup-python@v7
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python }}
           cache: pip
           cache-dependency-path: |
-            requirements-dev.txt
-            requirements-helper.txt
+            requirements-lock.txt
 
       - name: Install test dependencies
-        run: python -m pip install -r requirements-dev.txt
+        run: python -m pip install --require-hashes -r requirements-lock.txt
 
       # The same check as the pre-commit hook on a developer's Windows or Linux machine.
       - name: Check and test with a virtual display for Tk
@@ -61,3 +67,20 @@ jobs:
       - name: Build and self-test the frozen Windows helper
         if: runner.os == 'Windows'
         run: python tools/build_sync_helper.py --edition public --output dist
+
+  workflows:
+    name: Check the workflows
+    # Unpinned actions, too broad permissions and mistakes in the YAML that only show when it runs.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: actionlint
+        run: docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.12
+
+      - name: zizmor
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: pipx run zizmor==1.33.1 --min-severity high .github/workflows

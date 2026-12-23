@@ -70,6 +70,17 @@ def temporary_data_folder():
     return tmp, data, int(time.time())
 
 
+def known_uploader(data, name, now, days=4, status='unconfirmed'):
+    """Registers an old scan of `name`, so the aggregator counts them as known: two newcomers confirm nothing."""
+    import json
+    at = int(now) - days * 86400
+    entry = {'name': f'old-{name}', 'archive': 'scans-old', 'scope': 'Realm-Alliance', 'at': at, 'uploader': name,
+             'auctions': 1, 'seal': f'old-{name}', 'sha256': f'old-{name}', 'addon': '', 'issue': None, 'received': at,
+             'status': status, 'peers': [], 'compared': [], 'items': 0}
+    with open(Path(data) / 'registry' / 'scans.jsonl', 'a', encoding='utf-8') as out:
+        out.write(json.dumps(entry) + '\n')
+
+
 def make_test_window(root, folder, helper, config=None):
     """Construct the GUI without discovery, account or real player configuration."""
     import argparse
