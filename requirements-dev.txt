@@ -1,4 +1,4 @@
 -r requirements-helper.txt
 # Tests run Lua from the matching addon checkout.
-lupa==2.8
+lupa==2.9
 pyflakes==4.1.0
