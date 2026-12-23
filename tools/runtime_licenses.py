@@ -20,6 +20,19 @@ WHEEL_NOTICES = {
     'truststore': {'licenses/LICENSE': 'truststore.txt'},
 }
 
+# Used where the Python installation has no license.terms of its own: the 3.12 one can omit Tcl's,
+# the 3.14 one comes with Tcl 9. Each file holds the upstream terms of that version.
+VENDORED_TERMS = {('Tcl', 8.6): 'Tcl.txt', ('Tcl', 9.0): 'Tcl9.txt', ('Tk', 9.0): 'Tk9.txt'}
+
+
+def tcl_terms(root, python_home, name, version):
+    installed = python_home / 'tcl' / f'{name.lower()}{version}' / 'license.terms'
+    if installed.is_file():
+        return installed
+    if (name, version) not in VENDORED_TERMS:
+        raise RuntimeError(f'Missing terms for the installed {name} version.')
+    return root / 'LICENSES' / VENDORED_TERMS[name, version]
+
 
 def wheel_notice(distribution, name):
     # Match the RECORD entry rather than searching a shared site-packages directory.
@@ -37,14 +50,6 @@ def collect_licenses(root, python_home):
     """Return filename -> exact bytes. Fail the build on a missing or empty notice."""
     import tkinter
 
-    tcl_directory = python_home / 'tcl'
-    tcl_terms = tcl_directory / f'tcl{tkinter.TclVersion}' / 'license.terms'
-    # The Windows 3.12 distribution includes Tk's terms but can omit Tcl's.
-    # LICENSES/Tcl.txt contains the upstream Tcl 8.6 terms, distinct from Tk's.
-    if not tcl_terms.is_file():
-        if tkinter.TclVersion != 8.6:
-            raise RuntimeError('Missing terms for the installed Tcl version.')
-        tcl_terms = root / 'LICENSES' / 'Tcl.txt'
     files = {
         'LICENSE': root / 'LICENSE',
         'THIRD_PARTY_NOTICES.md': root / 'THIRD_PARTY_NOTICES.md',
@@ -52,8 +57,8 @@ def collect_licenses(root, python_home):
         'Python-Incorporated.txt': root / 'LICENSES' / 'Python-Incorporated.txt',
         'libffi.txt': root / 'LICENSES' / 'libffi.txt',
         'expat.txt': root / 'LICENSES' / 'expat.txt',
-        'Tcl.txt': tcl_terms,
-        'Tk.txt': tcl_directory / f'tk{tkinter.TkVersion}' / 'license.terms',
+        'Tcl.txt': tcl_terms(root, python_home, 'Tcl', tkinter.TclVersion),
+        'Tk.txt': tcl_terms(root, python_home, 'Tk', tkinter.TkVersion),
     }
     versions = [
         f'Python {platform.python_version()}',

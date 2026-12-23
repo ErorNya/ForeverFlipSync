@@ -28,7 +28,8 @@ class RuntimeNotices(unittest.TestCase):
             licenses.wheel_notice(dist, 'LICENSE')
 
     def test_vendored_terms_cover_windows_python_dependencies(self):
-        expected = {'Tcl.txt': 'Scriptics Corporation', 'libffi.txt': 'Anthony Green',
+        expected = {'Tcl.txt': 'Scriptics Corporation', 'Tcl9.txt': 'Scriptics Corporation',
+                    'Tk9.txt': 'Scriptics Corporation', 'libffi.txt': 'Anthony Green',
                     'expat.txt': 'Expat maintainers', 'Python-Incorporated.txt': 'Apache License'}
         for name, attribution in expected.items():
             contents = (ROOT / 'LICENSES' / name).read_text(encoding='utf-8')
@@ -36,6 +37,17 @@ class RuntimeNotices(unittest.TestCase):
             self.assertIn(attribution, contents)
             if name == 'Python-Incorporated.txt':
                 self.assertIn('END OF TERMS AND CONDITIONS', contents)
+
+    def test_installed_terms_come_first_then_the_copy_for_that_version(self):
+        with tempfile.TemporaryDirectory() as home:
+            home = Path(home)
+            self.assertEqual(licenses.tcl_terms(ROOT, home, 'Tk', 9.0), ROOT / 'LICENSES' / 'Tk9.txt')
+            with self.assertRaises(RuntimeError):
+                licenses.tcl_terms(ROOT, home, 'Tk', 8.6)
+            installed = home / 'tcl' / 'tcl9.0' / 'license.terms'
+            installed.parent.mkdir(parents=True)
+            installed.write_bytes(b'terms')
+            self.assertEqual(licenses.tcl_terms(ROOT, home, 'Tcl', 9.0), installed)
 
     def test_stages_only_files_for_this_build(self):
         with tempfile.TemporaryDirectory() as output:
