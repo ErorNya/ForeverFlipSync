@@ -139,7 +139,9 @@ class InstallerTests(unittest.TestCase):
     @unittest.skipUnless(os.name == 'nt', 'Windows PowerShell')
     def test_uninstaller_parses_with_any_apostrophe_in_the_folder(self):
         with tempfile.TemporaryDirectory() as temp:
-            folder = Path(temp) / "It's Asuka\u2019s \u2018old\u201b Games"
+            # The full path, as install() takes it: GitHub's Windows gives its temporary folder as
+            # RUNNER~1, and the script refuses to run from a folder it does not know by that name.
+            folder = Path(temp).resolve() / "It's Asuka\u2019s \u2018old\u201b Games"
             folder.mkdir()
             script = folder / installer.UNINSTALL_SCRIPT
             script.write_text(installer._uninstaller(folder), encoding='utf-8-sig')
