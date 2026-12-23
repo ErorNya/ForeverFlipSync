@@ -11,7 +11,9 @@ import io
 import json
 import pathlib
 import tempfile
+import time
 import unittest
+import urllib.error
 from unittest.mock import patch
 
 from test_addon import SETUP, run
@@ -77,6 +79,22 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual((house['published'], house['latest_scan'], house['reliable'], house['reason']),
                          (2, self.now - 60, True, None))
         self.assertEqual(house['published_at'], self.now + 30)
+
+    def test_an_archive_file_github_does_not_hand_out_is_passed_over(self):
+        hub = ArchiveHub()
+        tag = 'raw-' + time.strftime('%Y-%m-%d', time.gmtime(self.now))
+        hub.archive[(tag, 'Realm_Alliance_1_Bob.ffr.gz')] = b''
+        whole = hub.asset_bytes
+
+        def asset_bytes(asset):
+            if asset['name'].endswith('_Bob.ffr.gz'):
+                raise urllib.error.HTTPError('u', 404, 'Not Found', {}, None)
+            return whole(asset)
+        hub.asset_bytes = asset_bytes
+        hub.add_upload(make_scan(self.now - 4000, market()), 'Owner', 1)
+        report, result = self.process(hub)
+        self.assertEqual(result[1]['status'], 'trusted')
+        self.assertTrue(any('_Bob.ffr.gz' in line for line in report), report)
 
     def test_the_same_scan_counts_once_and_does_not_confirm_itself(self):
         hub = ArchiveHub()
@@ -231,6 +249,25 @@ class HelperStatusTests(unittest.TestCase):
             data = (pathlib.Path(tmp) / 'Interface' / 'AddOns' / 'ForeverFlip_Shared' / 'Data.lua').read_text(
                 encoding='utf-8')
         return count, report, data
+
+    def test_the_data_file_is_replaced_whole(self):
+        old = {}
+        real = helper.site_link.os.replace
+
+        def replace(source, target):
+            if pathlib.Path(target).name == 'Data.lua':
+                old['text'] = pathlib.Path(target).read_text(encoding='utf-8')
+                old['new'] = pathlib.Path(source).read_text(encoding='utf-8')
+            real(source, target)
+        write = helper.pathlib.Path.mkdir
+
+        def prepared(path, *args, **kw):
+            write(path, *args, **kw)
+            if path.name == 'ForeverFlip_Shared' and not (path / 'Data.lua').exists():
+                (path / 'Data.lua').write_text('-- before', encoding='utf-8')
+        with patch.object(helper.site_link.os, 'replace', replace), patch.object(helper.pathlib.Path, 'mkdir', prepared):
+            _, _, data = self.download({'format': 1, 'checked_at': 1, 'markets': {}}, '')
+        self.assertEqual(old, {'text': '-- before', 'new': data})
 
     def test_unreliable_markets_are_withheld_with_their_reason(self):
         at = 1_700_000_000

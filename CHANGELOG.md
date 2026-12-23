@@ -30,8 +30,47 @@
 - **A refused certificate says what to fix.** Instead of OpenSSL's text Sync names the cause: the
   PC's clock with both dates, an antivirus or proxy that replaces the certificate (by its name), or
   a server whose certificate expired.
+- **One auction house without site prices no longer holds back the others.** With a character in a
+  house the site has nothing for, no house got its hourly prices. The others are installed now, the
+  prices you already have for that house stay, and Price download names it.
+- **Late journal entries reach the site.** A cancelled auction is booked with the time of your click,
+  so it can stand behind a newer sale, and Sync skipped it. Sync sends your journal once more after
+  this update; the site keeps the entries it already has.
+- **Your characters reach the site you linked last.** After signing in to another site account it
+  showed no characters, professions or gold until one of them changed. A character upload that failed
+  is tried again at the next sync, and a save with more than 60 characters no longer stops the sync.
+- **Get 7 day prices waits while the site prepares them.** For a house nobody had asked for lately it
+  ended with "the site answered 503". Sync now says it is preparing the prices and asks again for up
+  to three minutes.
+- **A /reload during a download no longer meets half a file.** Community prices are swapped in whole,
+  because the game stopped with a Lua error when it read the file while Sync was writing it.
+- **Signing in survives a short network drop.** Your GitHub or site code stays valid for 15 minutes,
+  and Sync now goes on waiting for your approval instead of giving up at the first lost answer.
+- **Sync finds updates when it starts before the network.** A failed check for a new addon or Sync is
+  repeated after 5 minutes, then less often, instead of after six hours. A Sync left in the tray now
+  also looks for its own new versions every six hours; it did so only at its start.
+- **Restart stays after you press Check now.** With a new Sync downloaded, the check said "up to date"
+  and took the button away while the old version was still running.
+- **Start in tray with Windows shows when Task Manager turned it off.** The switch stayed on while
+  Windows did not start Sync, and switching it off and on did not help. Now it does.
+- **A second Sync no longer runs beside one started as administrator.** Both uploaded every scan. The
+  second start now says that Sync is running already and where to find it.
+- **A game you moved or deleted can be taken off the list.** Choose it in the game list and Sync asks
+  whether to remove it.
+- **The uninstaller works in a folder with a curly apostrophe in its name,** such as "Asuka’s Games".
+- **On Linux the mouse wheel scrolls the window,** and the saved sign-in can no longer be read by other
+  users of the computer while it is being written.
+- **One failed request no longer stops the community prices for everyone.** The job that checks the
+  uploads ended when GitHub dropped a connection, refused a comment or could not hand out one archived
+  file. It now goes on with the other uploads and comes back to that one later. It also finds uploads
+  behind more than 100 other open issues, and sends a file again when its upload broke off.
 
 ### Development
+
+- **Journal checkpoints are version 3 (`JOURNAL_VERSION`),** so every saved journal is read from its
+  start once. `_journal_rows` sends everything in file order from the first entry at the mark.
+- **`site_link.Busy` and `Preparing` are failures that may pass,** such as 429, 5xx and a pack the site
+  is still building. `aggregate.HUB_ERRORS` is the same for GitHub, including JSON cut off halfway.
 
 - **HTTPS goes through `tls.py`.** `main()` installs one urllib handler for every request: OpenSSL
   with the Windows roots plus certifi first, then truststore (Windows' CryptoAPI), and the one that

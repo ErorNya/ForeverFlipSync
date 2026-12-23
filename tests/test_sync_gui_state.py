@@ -76,7 +76,7 @@ class GuiStateTests(unittest.TestCase):
         session = SimpleNamespace(upload=False, due=lambda: False)
         window = SimpleNamespace(events=events, account=None, refresh_share_state=Mock(),
                                  updating=False, closing=False, game=pathlib.Path('game'),
-                                 next_update=float('inf'), next_check=0, busy=False,
+                                 next_update=float('inf'), next_helper=float('inf'), next_check=0, busy=False,
                                  auto=Mock(get=Mock(return_value=True)),
                                  share=Mock(get=Mock(return_value=True)), session=session,
                                  start_sync=Mock(), root=Mock(), poll=Mock(),
@@ -86,7 +86,7 @@ class GuiStateTests(unittest.TestCase):
 
     def test_due_site_prices_download_on_their_own_and_wait_after_a_try(self):
         window = SimpleNamespace(events=queue.Queue(), updating=False, closing=False, game=pathlib.Path('game'),
-                                 next_update=float('inf'), next_check=0, busy=False,
+                                 next_update=float('inf'), next_helper=float('inf'), next_check=0, busy=False,
                                  auto=Mock(get=Mock(return_value=False)), next_prices=0.0,
                                  site_prices_due=Mock(return_value=True), download_site_prices=Mock(),
                                  root=Mock(), poll=Mock())
@@ -119,7 +119,7 @@ class GuiStateTests(unittest.TestCase):
 
     def test_public_poll_starts_the_free_price_download(self):
         window = SimpleNamespace(events=queue.Queue(), updating=False, closing=False, game=pathlib.Path('game'),
-                                 next_update=float('inf'), next_check=float('inf'), busy=False,
+                                 next_update=float('inf'), next_helper=float('inf'), next_check=float('inf'), busy=False,
                                  auto=Mock(get=Mock(return_value=True)), next_prices=0.0,
                                  site_prices_due=Mock(return_value=True), download_free_prices=Mock(),
                                  download_site_prices=Mock(), root=Mock(), poll=Mock())

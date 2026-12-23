@@ -29,7 +29,56 @@ class OneCopyTests(unittest.TestCase):
             first.close()
 
 
+    @unittest.skipUnless(os.name == 'nt', 'Windows only')
+    def test_a_copy_run_as_administrator_is_seen_though_it_cannot_be_asked(self):
+        import ctypes
+        from ctypes import wintypes
+
+        class Attributes(ctypes.Structure):
+            _fields_ = [('length', wintypes.DWORD), ('descriptor', wintypes.LPVOID), ('inherit', wintypes.BOOL)]
+        # Open to the system account only, as an elevated copy's objects are closed to a normal one.
+        descriptor = wintypes.LPVOID()
+        self.assertTrue(ctypes.windll.advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            ctypes.c_wchar_p('D:(A;;GA;;;SY)'), 1, ctypes.byref(descriptor), None))
+        attributes = Attributes(ctypes.sizeof(Attributes), descriptor, False)
+        name = f'ForeverFlipSync-test-admin-{os.getpid()}'
+        kernel = ctypes.WinDLL('kernel32')
+        kernel.CreateMutexW.restype = kernel.CreateEventW.restype = wintypes.HANDLE
+        kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+        held = [kernel.CreateMutexW(ctypes.byref(attributes), False, f'Local\\{name}.mutex'),
+                kernel.CreateEventW(ctypes.byref(attributes), False, False, f'Local\\{name}.show')]
+        second = single_instance.Instance(name)
+        try:
+            self.assertTrue(all(held))
+            self.assertFalse(second.first)
+            self.assertFalse(second.ask_to_show())
+        finally:
+            second.close()
+            for handle in held:
+                kernel.CloseHandle(handle)
+
+    def test_a_start_that_cannot_open_the_window_says_where_it_is(self):
+        class Held:
+            first = False
+
+            def ask_to_show(self):
+                return False
+
+            def close(self):
+                pass
+        for hidden, told in ((False, 1), (True, 0)):
+            args = helper.arguments(['--tray'] if hidden else ['--gui'])
+            with self.subTest(hidden=hidden), patch.object(single_instance, 'Instance', Held), \
+                    patch.object(sync_gui.tk, 'Tk'), patch.object(sync_gui.messagebox, 'showinfo') as said:
+                self.assertEqual(sync_gui.launch(args, {}, pathlib.Path('.'), helper), 0)
+                self.assertEqual(said.call_count, told)
+
+
 class RetryTests(unittest.TestCase):
+    def test_a_failed_update_check_is_repeated_soon_then_less_often(self):
+        waits = [helper.update_retry(n) for n in (1, 2, 3, 8, 500)]
+        self.assertEqual(waits, [300, 600, 1200, helper.UPDATE_EVERY, helper.UPDATE_EVERY])
+
     def test_each_failure_waits_longer_and_success_starts_over(self):
         session = helper.SyncSession(pathlib.Path('game'), 'o/r', {}, pathlib.Path('state'), None, False)
         waits = []

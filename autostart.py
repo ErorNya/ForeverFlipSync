@@ -1,7 +1,7 @@
 """Starting Forever Flip Sync at sign-in, hidden in the tray. On Windows: a value in the user's own Run
 key (HKCU, no admin rights). On Linux: an XDG autostart entry, ~/.config/autostart/forever-flip-sync.desktop,
 which KDE Plasma, GNOME, Xfce and the others read at login. The entry itself is the setting: what the
-system will run is what the switch shows, also after the entry was removed in Task Manager's Startup
+system will run is what the switch shows, also after the entry was turned off in Task Manager's Startup
 tab or the desktop's Autostart settings."""
 
 from __future__ import annotations
@@ -15,6 +15,8 @@ import sys
 import edition
 
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+# Task Manager's Startup tab leaves the Run value alone and writes its on or off here, under the same name.
+APPROVED_KEY = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"
 NAME = "ForeverFlipSync"
 DESKTOP_FILE = "forever-flip-sync.desktop"
 
@@ -80,8 +82,28 @@ def command(executable=None, script=None) -> str:
     return subprocess.list2cmdline(parts + ["--tray"])
 
 
+def _value(key_name: str):
+    """This helper's value under a key of the user's registry, None when there is none."""
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key_name) as key:
+            return winreg.QueryValueEx(key, NAME)[0]
+    except OSError:
+        return None
+
+
+def _turned_off() -> bool:
+    """Whether Task Manager keeps Windows from running the entry: an odd first byte (3 or 7) says off."""
+    mark = _value(APPROVED_KEY)
+    return isinstance(mark, bytes) and bool(mark) and mark[0] % 2 == 1
+
+
+def _register(cmd: str) -> None:
+    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
+        winreg.SetValueEx(key, NAME, 0, winreg.REG_SZ, cmd)
+
+
 def current() -> str | None:
-    """The command registered now, None when there is none."""
+    """The command the system runs at sign-in, None when it runs none."""
     if not available():
         return None
     if winreg is None:
@@ -94,13 +116,8 @@ def current() -> str | None:
             return None
         found = re.search(r"^Exec=(.*)$", text, re.M)
         return found.group(1).strip() if found else None
-    try:
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
-            value, _ = winreg.QueryValueEx(key, NAME)
-            return str(value)
-    except OSError:
-        pass
-    return None
+    value = _value(RUN_KEY)
+    return None if value is None or _turned_off() else str(value)
 
 
 def enabled() -> bool:
@@ -115,8 +132,9 @@ def enable(cmd: str | None = None) -> None:
         tmp.write_text(_desktop_text(cmd or linux_command()), encoding="utf-8")
         tmp.replace(path)
         return
-    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
-        winreg.SetValueEx(key, NAME, 0, winreg.REG_SZ, cmd or command())
+    _register(cmd or command())
+    if _turned_off():
+        _delete(APPROVED_KEY)
 
 
 def disable() -> None:
@@ -126,8 +144,12 @@ def disable() -> None:
         except FileNotFoundError:
             pass
         return
+    _delete(RUN_KEY)
+
+
+def _delete(key_name: str) -> None:
     try:
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as key:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key_name, 0, winreg.KEY_SET_VALUE) as key:
             try:
                 winreg.DeleteValue(key, NAME)
             except FileNotFoundError:
@@ -142,8 +164,12 @@ def refresh() -> bool:
     sources (development, tests) never takes the entry over from the installed one."""
     if not getattr(sys, "frozen", False):
         return False
-    old = current()
+    # Only the command changes: an entry turned off in Task Manager stays off.
+    old = current() if winreg is None else _value(RUN_KEY)
     if old is None or old == command():
         return False
-    enable()
+    if winreg is None:
+        enable()
+    else:
+        _register(command())
     return True

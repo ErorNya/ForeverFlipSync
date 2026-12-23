@@ -52,9 +52,9 @@ result with the SHA-256 beside the EXE on GitHub.
   neutral prices from either faction's pack and requests missing or stale prices separately.
   The next automatic check also detects changes to character folders without uploading an
   unchanged scan again. With no identified market, Sync leaves installed data alone.
-- **GitHub updates.** **Check now** checks the addon and Sync releases. **Auto-update addon**
-  applies only to the addon. Choose **Download** next to **Sync app** to update the helper.
-  **Beta versions** includes pre-releases.
+- **GitHub updates.** Sync looks for new addon and Sync releases when it starts and every six hours;
+  **Check now** does it at once. **Auto-update addon** applies only to the addon. Choose
+  **Download** next to **Sync app** to update the helper. **Beta versions** includes pre-releases.
 
 ## Maintainer build only
 

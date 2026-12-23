@@ -85,6 +85,22 @@ class AutostartTests(unittest.TestCase):
             self.assertIn('new', autostart.current())
             self.assertFalse(autostart.refresh(), 'already this copy')
 
+    def test_an_entry_turned_off_in_task_manager_is_off_until_the_switch_turns_it_on(self):
+        autostart.enable('"C:\\old\\ForeverFlipSync.exe" --tray')
+        # Task Manager keeps the Run value and writes 03 and the time beside it.
+        self.reg.keys[autostart.APPROVED_KEY] = {autostart.NAME: b'\x03' + bytes(11), 'Other': b'\x03' + bytes(11)}
+        self.assertFalse(autostart.enabled())
+        with patch.object(autostart.sys, 'frozen', True, create=True), \
+                patch.object(autostart.sys, 'executable', r'C:\new\ForeverFlipSync.exe'):
+            self.assertTrue(autostart.refresh())
+        self.assertFalse(autostart.enabled(), 'a moved helper does not turn itself on')
+        self.assertIn('new', self.reg.keys[autostart.RUN_KEY][autostart.NAME])
+        autostart.enable()
+        self.assertTrue(autostart.enabled())
+        self.assertEqual(list(self.reg.keys[autostart.APPROVED_KEY]), ['Other'])
+        self.reg.keys[autostart.APPROVED_KEY][autostart.NAME] = b'\x02' + bytes(11)
+        self.assertTrue(autostart.enabled(), '02 is on')
+
     def test_the_tray_argument_is_known(self):
         self.assertTrue(helper.arguments(['--tray']).tray)
 

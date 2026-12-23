@@ -13,6 +13,7 @@ on the same computer can read it. Elsewhere the file is readable by its owner on
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import pathlib
@@ -71,8 +72,14 @@ def wait_for_token(cid: str, device: dict, cancelled=lambda: False, sleep=time.s
             if cancelled():
                 raise LoginError("signing in was cancelled")
             sleep(0.25)
-        answer = _post(TOKEN_URL, {"client_id": cid, "device_code": device["device_code"],
-                                   "grant_type": "urn:ietf:params:oauth:grant-type:device_code"}, agent)
+        try:
+            answer = _post(TOKEN_URL, {"client_id": cid, "device_code": device["device_code"],
+                                       "grant_type": "urn:ietf:params:oauth:grant-type:device_code"}, agent)
+        except (http.client.HTTPException, OSError, ValueError) as exc:
+            # The code stays valid on GitHub, so one lost answer must not end the sign-in.
+            if isinstance(exc, urllib.error.HTTPError) and exc.code < 500 and exc.code != 429:
+                raise
+            continue
         token = answer.get("access_token")
         if token:
             return token
@@ -135,9 +142,10 @@ def save_token(folder: pathlib.Path, token: str, name: str = TOKEN_FILE) -> None
     if os.name == "nt":
         data = b"DPAPI1" + _dpapi(data, True)
     tmp = path.with_suffix(".tmp")
-    tmp.write_bytes(data)
-    if os.name != "nt":
-        os.chmod(tmp, 0o600)
+    tmp.unlink(missing_ok=True)  # left by a save that broke off
+    # Closed to other users from its first byte: narrowed only afterwards, it could be read in between.
+    with open(tmp, "xb", opener=lambda name, flags: os.open(name, flags, 0o600)) as file:
+        file.write(data)
     tmp.replace(path)
 
 

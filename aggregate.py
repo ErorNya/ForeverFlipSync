@@ -58,6 +58,7 @@ import binascii
 import calendar
 import gzip
 import hashlib
+import http.client
 import io
 import json
 import os
@@ -98,6 +99,9 @@ FRESH = ffscan.MAX_AGE  # published scans older than this give no community pric
 MIN_OBSERVATIONS = 2  # published scans (server snapshots) within FRESH needed for a price
 STATUS_FORMAT = 1
 CHECKED_EVERY = 6 * 3600  # status.json's checked_at is renewed at least this often
+# GitHub did not answer, or not with the whole answer: a dropped or timed-out connection, its rate
+# limit, JSON cut off halfway. None of it says anything about the scan, so it is tried again later.
+HUB_ERRORS = (OSError, http.client.HTTPException, json.JSONDecodeError)
 
 
 
@@ -151,8 +155,17 @@ class Hub:
             # 422 is also GitHub's answer to an upload it refused for another reason: only an asset
             # of that name in the release means the scan is archived already. A registry line without
             # its file stopped every later run (confirm_pending could not load it).
-            if exc.code != 422 or not any(a.get("name") == name for a in self.assets(release)):
+            if exc.code != 422:
                 raise
+            found = next((a for a in self.assets(release) if a.get("name") == name), None)
+            if found is None:
+                raise
+            if found.get("state", "uploaded") == "uploaded":
+                return
+            # An upload that broke off leaves an empty asset in the state "starter", which keeps the
+            # name taken. GitHub's advice is to delete it and upload the file again.
+            self.json("DELETE", f"/repos/{self.repo}/releases/assets/{found['id']}")
+            self.call("POST", url, data, "application/gzip")
 
     def raw_releases(self, since: float) -> list[dict]:
         """The archive releases raw-YYYY-MM-DD of the days from `since` on."""
@@ -177,8 +190,15 @@ class Hub:
 
     # Issues, gists, users
     def scan_issues(self):
-        issues = self.json("GET", f"/repos/{self.repo}/issues?state=open&per_page=100&sort=created&direction=asc")
-        return [i for i in issues if "pull_request" not in i and i["title"].startswith(TITLE)]
+        # Every page: with only the first, a hundred older issues of any kind hid all the uploads.
+        out, page = [], 1
+        while True:
+            batch = self.json("GET", f"/repos/{self.repo}/issues?state=open&per_page=100&sort=created"
+                                     f"&direction=asc&page={page}")
+            out += [i for i in batch if "pull_request" not in i and i["title"].startswith(TITLE)]
+            if len(batch) < 100:
+                return out
+            page += 1
 
     def comment(self, number, text):
         self.json("POST", f"/repos/{self.repo}/issues/{number}/comments", {"body": text})
@@ -425,7 +445,7 @@ def archive_scan(hub, scan: ffscan.RawScan, packed: bytes, digest: str, uploader
 # Confirmation
 
 # What reading an archived scan can raise: the file gone or unreadable, GitHub not answering.
-LOAD_ERRORS = (OSError, EOFError, ValueError, KeyError, zlib.error)
+LOAD_ERRORS = (*HUB_ERRORS, EOFError, ValueError, KeyError, zlib.error)
 
 
 def lots(scan: ffscan.RawScan) -> Counter:
@@ -634,10 +654,12 @@ def reconcile_archive(hub, entries: list[dict], uploaders: dict, shared: pathlib
             uploader = m.group(1)
             if uploader.lower() in uploaders["banned"]:
                 continue
-            packed = hub.asset_bytes(asset)
+            # One file GitHub does not hand out (an upload that broke off) must not stop the run:
+            # it is looked at again on every run while its release is recent.
             try:
+                packed = hub.asset_bytes(asset)
                 scan = ffscan.decode_raw(gzip.decompress(packed).decode("utf-8"))
-            except (OSError, EOFError, UnicodeDecodeError, zlib.error, ValueError) as exc:
+            except LOAD_ERRORS as exc:
                 report.append(f"archive {tag}/{name} unreadable: {exc}")
                 continue
             digest = hashlib.sha256(packed).hexdigest()
@@ -763,6 +785,14 @@ def process(hub, data: pathlib.Path, now: float, defer_completion: bool = False)
             loaded[entry["name"]] = ffscan.decode_raw(gzip.decompress(packed).decode("utf-8"))
         return loaded[entry["name"]]
 
+    def refuse(number, reason):
+        report.append(f"refused #{number}: {reason}")
+        try:
+            hub.comment(number, f"The scan was refused: {reason}.")
+            hub.close(number, completed=False)
+        except HUB_ERRORS as exc:  # the issue is still open, so the next run refuses it again
+            report.append(f"#{number} refusal pending: {exc}")
+
     per_author: Counter = Counter()
     for issue in hub.scan_issues():
         number = issue["number"]
@@ -776,22 +806,19 @@ def process(hub, data: pathlib.Path, now: float, defer_completion: bool = False)
         author = str((issue.get("user") or {}).get("login") or "").lower()
         per_author[author] += 1
         if per_author[author] > MAX_PER_DAY:
-            report.append(f"refused #{number}: more than {MAX_PER_DAY} upload issues at once")
-            hub.comment(number, f"The scan was refused: more than {MAX_PER_DAY} upload issues at once.")
-            hub.close(number, completed=False)
+            refuse(number, f"more than {MAX_PER_DAY} upload issues at once")
             continue
         try:
             entry, scan = accept_upload(hub, issue, entries, uploaders, now)
-        except (ValueError, urllib.error.URLError) as exc:
-            if not isinstance(exc, ValueError):
-                opened = calendar.timegm(time.strptime(issue["created_at"], "%Y-%m-%dT%H:%M:%SZ"))
-                if now - opened < WAIT:  # a network or rate-limit failure: try again at the next run
-                    report.append(f"#{number} postponed: {exc}")
-                    continue
-            reason = str(exc) if isinstance(exc, ValueError) else "GitHub could not be read for 24 hours"
-            report.append(f"refused #{number}: {reason}")
-            hub.comment(number, f"The scan was refused: {reason}.")
-            hub.close(number, completed=False)
+        except HUB_ERRORS as exc:  # before ValueError: a cut-off JSON answer is one too
+            opened = calendar.timegm(time.strptime(issue["created_at"], "%Y-%m-%dT%H:%M:%SZ"))
+            if now - opened < WAIT:
+                report.append(f"#{number} postponed: {exc}")
+            else:
+                refuse(number, "GitHub could not be read for 24 hours")
+            continue
+        except ValueError as exc:
+            refuse(number, str(exc))
             continue
         entries.append(entry)
         loaded[entry["name"]] = scan
@@ -803,7 +830,10 @@ def process(hub, data: pathlib.Path, now: float, defer_completion: bool = False)
         report.append(f"archived #{number} as {entry['archive']}/{entry['name']} ({entry['status']})")
         accepted.append(entry)
 
-    report += reconcile_archive(hub, entries, uploaders, shared, now, loaded, published)
+    try:
+        report += reconcile_archive(hub, entries, uploaders, shared, now, loaded, published)
+    except HUB_ERRORS as exc:  # the scans accepted above are still saved
+        report.append(f"archive not compared with the registry now: {exc}")
     report += confirm_pending(entries, load, shared, now, published)
     save_registry(data, entries)
     spaces = {""} | {market(e) for e in entries} | {p.name for p in shared.glob("retail-*") if p.is_dir()}
@@ -833,7 +863,7 @@ def acknowledge_entries(hub, entries: list[dict]) -> list[str]:
                                 f"[{entry['archive']}](https://github.com/{hub.repo}/releases/tag/{entry['archive']}): "
                                 f"{entry['auctions']} auctions. {status}")
             hub.close(number, completed=True)
-        except (urllib.error.URLError, OSError) as exc:
+        except HUB_ERRORS as exc:
             report.append(f"#{number} completion pending: {exc}")
     return report
 

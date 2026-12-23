@@ -2,7 +2,9 @@
 
 __import__('_setup')
 import json
+import os
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -133,6 +135,18 @@ class InstallerTests(unittest.TestCase):
             unrelated = destination / 'keep.txt'
             unrelated.write_text('keep', encoding='utf-8')
             self.assertTrue(unrelated.is_file())
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows PowerShell')
+    def test_uninstaller_parses_with_any_apostrophe_in_the_folder(self):
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp) / "It's Asuka\u2019s \u2018old\u201b Games"
+            folder.mkdir()
+            script = folder / installer.UNINSTALL_SCRIPT
+            script.write_text(installer._uninstaller(folder), encoding='utf-8-sig')
+            result = subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+                                     '-File', str(script)], capture_output=True, text=True, errors='replace', timeout=60)
+            # It got past its first lines and found no installation there: the folder was read right.
+            self.assertIn('Installation manifest is missing', ' '.join(result.stderr.split()))
 
     def test_unowned_marker_is_not_overwritten(self):
         with tempfile.TemporaryDirectory() as temp:

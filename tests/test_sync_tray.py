@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import patch
 
 import foreverflip_sync as helper
+import profiles
 import sync_gui
 
 
@@ -38,7 +39,7 @@ class WindowCase(unittest.TestCase):
         args = argparse.Namespace(paused=True, download_only=False, upload=False, game=None, repo=None)
         with patch.object(sync_gui.SyncWindow, 'discover'), patch.object(sync_gui.SyncWindow, 'check_account'):
             w = sync_gui.SyncWindow(self.root, args, config, pathlib.Path(self.tmp.name), helper)
-        w.next_update = float('inf')
+        w.next_update = w.next_helper = float('inf')
         return w
 
 
@@ -103,6 +104,70 @@ class ReleaseNoticeTests(ReadyWindow):
         self.assertEqual(len(self.notices), 2)
         self.assertIn('0x37b2', self.notices[0])
         self.assertIn('/reload', self.notices[1])
+
+    def test_a_new_sync_is_looked_for_every_six_hours_and_soon_after_a_failure(self):
+        w, now = self.window, [1000.0]
+        with patch.object(sync_gui.time, 'monotonic', lambda: now[0]), patch.object(sync_gui.threading, 'Thread') as thread:
+            w.next_helper = 1000.0
+            self.pump()
+            self.pump()
+            self.assertEqual(thread.call_count, 1)
+            w.events.put(('helper_check_error', 'offline'))
+            self.pump()
+            self.assertEqual((w.next_helper, w.helper_text.get()), (1300.0, 'Could not check for updates'))
+            now[0] = 1300.0
+            self.pump()
+            self.assertEqual(thread.call_count, 2)
+            release = {'version': '3.7.0-beta.2', 'beta': True, 'sha256': 'x'}
+            w.events.put(('helper', {'release': release, 'current': '3.7.0-beta.1', 'frozen': True}))
+            self.pump()
+            self.assertEqual(len(self.notices), 1)
+            self.assertEqual(w.next_helper, 1300.0 + helper.UPDATE_EVERY)
+            now[0] = w.next_helper
+            self.pump()
+            w.events.put(('helper_check_error', 'offline'))
+            self.pump()
+            self.assertIn('available', w.helper_text.get())  # the release found before stays on offer
+
+    def test_a_downloaded_sync_keeps_its_restart_button(self):
+        w = self.window
+        w.events.put(('helper_done', {'version': '3.7.0-beta.2'}))
+        w.next_helper = 0.0
+        with patch.object(sync_gui.threading, 'Thread') as thread:
+            self.pump()
+            w.update_pressed()
+        thread.assert_not_called()
+        self.assertEqual(w.helper_link.text if hasattr(w.helper_link, 'text') else w.helper_link.cget('text'), 'Restart')
+
+    def test_a_failed_addon_check_is_repeated_soon(self):
+        w, now = self.window, [1000.0]
+        w.game = w.folder / '_forever_'
+        with patch.object(sync_gui.time, 'monotonic', lambda: now[0]), patch.object(sync_gui.threading, 'Thread') as thread:
+            for failed, wait in ((1, 300), (2, 600)):
+                w.next_update = now[0]
+                self.pump()
+                self.assertEqual(thread.call_count, failed)
+                self.assertEqual(w.next_update, now[0] + helper.UPDATE_EVERY)
+                w.events.put(('addon_error', 'offline'))
+                self.pump()
+                self.assertEqual(w.next_update, now[0] + wait)
+                now[0] += wait
+            self.pump()
+            w.next_update = 0.0  # the beta switch, while the check runs
+            w.events.put(('addon', {'installed': '3.6.0-beta.1', 'release': None}))
+            with patch.object(w, 'start_update'):
+                self.pump()
+        self.assertEqual((w.next_update, w.update_failures), (0.0, 0))
+
+    def test_the_wheel_scrolls_on_windows_and_with_the_two_buttons_of_x11(self):
+        w = self.window
+        event = argparse.Namespace(widget=self.root, delta=0, num='??')
+        with patch.object(w, 'bg') as page:
+            page.cget.return_value = '0 0 100 900'
+            page.winfo_height.return_value = 300
+            for given in ({'delta': 120}, {'delta': -240}, {'num': 4}, {'num': 5}):
+                w.wheel(argparse.Namespace(**{**vars(event), **given}))
+        self.assertEqual([call.args[0] for call in page.yview_scroll.call_args_list], [-3, 6, -3, 3])
 
 class GitHubSignInTests(ReadyWindow):
     def test_a_failed_sign_in_says_why_and_a_cancelled_one_does_not(self):
@@ -276,6 +341,31 @@ class TrayWindowTests(ReadyWindow):
         w.remove_install(ask=False)
         self.assertEqual(w.game, games[0].resolve())
         self.assertEqual(len(w.config['installs']), 1)
+
+    def test_a_game_that_was_moved_away_can_be_taken_off_the_list(self):
+        w = self.window
+        games = [pathlib.Path(self.tmp.name) / n / '_forever_' for n in ('old', 'new')]
+        for game in games:
+            (game / 'Interface/AddOns').mkdir(parents=True)
+            (game / 'Wow.exe').touch()
+            w.select_game(game)
+        old, new = (game.resolve() for game in games)
+        (old / 'Wow.exe').unlink()
+        (old / 'Interface/AddOns').rmdir()
+        (old / 'Interface').rmdir()
+        old.rmdir()
+        with patch.object(sync_gui.messagebox, 'showerror') as error, \
+                patch.object(sync_gui.messagebox, 'askyesno', return_value=False) as ask:
+            w.remove_install(ask=False)  # nothing else in the list is there to go on with
+            self.assertIn('No other game', error.call_args.args[1])
+            w.select_game(old)
+            self.assertIn('was not found', ask.call_args.args[1])
+            self.assertEqual(len(w.config['installs']), 2, 'kept on No')
+            ask.return_value = True
+            w.select_game(old)
+        self.assertEqual([i['game'] for i in w.config['installs']], [str(new)])
+        self.assertEqual((w.game, error.call_count), (new, 1))
+        self.assertEqual(profiles.active_install(w.config)['game'], str(new))
 
     def test_without_the_option_closing_ends_the_helper(self):
         w = self.window

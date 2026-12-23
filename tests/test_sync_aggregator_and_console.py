@@ -3,6 +3,8 @@ gists are deleted in the end, and one copy of Sync runs at a time."""
 
 __import__('_setup')  # this repository and the addon's test helpers on the path
 import argparse
+import http.client
+import json
 import pathlib
 import time
 import unittest
@@ -12,6 +14,33 @@ from unittest.mock import patch
 import aggregate
 import foreverflip_sync as helper
 from test_sync import FakeHub, make_scan, market
+
+
+class ConsoleUpdateTests(unittest.TestCase):
+    def test_a_failed_addon_check_is_repeated_after_five_minutes(self):
+        now, checks = [0.0], []
+
+        class Stop(Exception):
+            pass
+
+        def check(game, config):
+            checks.append(now[0])
+            if len(checks) == 1:
+                raise urllib.error.URLError('offline')
+            if len(checks) == 3:
+                raise Stop
+
+        def sleep(_seconds):
+            now[0] += 60
+        args = helper.arguments(['--console', '--download-only'])
+        with patch.object(helper, 'addon_pass', check), patch.object(helper, 'find_game', return_value=pathlib.Path('g')), \
+                patch.object(helper, 'load_json', return_value={}), patch.object(helper, 'save_json'), \
+                patch.object(helper.profiles, 'state_path', return_value=pathlib.Path('state.json')), \
+                patch.object(helper.SyncSession, 'due', return_value=False), \
+                patch.object(helper.time, 'monotonic', lambda: now[0]), patch.object(helper.time, 'sleep', sleep), \
+                self.assertRaises(Stop):
+            helper._main(args)
+        self.assertEqual(checks, [0, 300, 300 + helper.UPDATE_EVERY])
 
 
 class AggregatorTests(unittest.TestCase):
@@ -48,6 +77,70 @@ class AggregatorTests(unittest.TestCase):
         with patch.object(hub, 'call', side_effect=refused), \
                 patch.object(hub, 'assets', return_value=[{'name': 'scan.ffr.gz'}]):
             hub.upload(release, 'scan.ffr.gz', b'data')  # archived already
+
+    def test_an_upload_that_broke_off_is_deleted_and_sent_again(self):
+        hub = aggregate.Hub('Owner/Data', 'token')
+        release, sent = {'id': 1, 'upload_url': 'https://uploads/x{?name}'}, []
+
+        def call(method, path, *_):
+            sent.append((method, path))
+            if len(sent) == 1:
+                raise urllib.error.HTTPError('u', 422, 'Validation Failed', {}, None)
+            return b''
+        with patch.object(hub, 'call', side_effect=call), \
+                patch.object(hub, 'assets', return_value=[{'id': 9, 'name': 'scan.ffr.gz', 'state': 'starter'}]):
+            hub.upload(release, 'scan.ffr.gz', b'data')
+        self.assertEqual([method for method, _ in sent], ['POST', 'DELETE', 'POST'])
+        self.assertTrue(sent[1][1].endswith('/releases/assets/9'), sent)
+
+    def test_uploads_are_found_behind_a_hundred_other_issues(self):
+        hub = aggregate.Hub('Owner/Data', 'token')
+        issues = [{'number': n, 'title': 'A question'} for n in range(100)] + [{'number': 100, 'title': 'Scan upload: x'}]
+
+        def page(_method, path):
+            number = int(path.rsplit('&page=', 1)[1])
+            return issues[100 * (number - 1):100 * number]
+        with patch.object(hub, 'json', side_effect=page):
+            self.assertEqual([i['number'] for i in hub.scan_issues()], [100])
+
+    def test_a_failure_of_github_never_ends_the_run_or_refuses_the_scan(self):
+        failures = {'timeout': TimeoutError('timed out'), 'cut off': http.client.IncompleteRead(b'{'),
+                    'not JSON': json.JSONDecodeError('Expecting value', '', 0)}
+        for name, failure in failures.items():
+            with self.subTest(name):
+                self.tmp.cleanup()
+                self.setUp()
+                hub = FakeHub()
+                hub.add_upload(make_scan(self.now - 3000, market()), 'Alice', 1)
+                hub.add_upload(make_scan(self.now - 60, market([(3, 5, 333)])[1:]), 'Bob', 2)
+                good, broken = hub.gist, hub.issues[1]['body'].rsplit('gist: ', 1)[1].strip()
+
+                def gist(ident):
+                    if ident == broken:
+                        raise failure
+                    return good(ident)
+                hub.gist = gist
+                report = aggregate.process(hub, self.data, self.now)
+                self.assertEqual(list(self.registry()), [1], 'the scan before it is saved')
+                self.assertNotIn(2, hub.closed)
+                self.assertTrue(any('#2 postponed' in line for line in report), report)
+
+    def test_a_refusal_github_does_not_take_waits_for_the_next_run(self):
+        hub = FakeHub()
+        hub.add_upload(make_scan(self.now - 9 * 86400, market()), 'Bob', 1)  # too old
+        hub.add_upload(make_scan(self.now - 60, market()), 'Alice', 2)
+        limit = urllib.error.HTTPError('u', 403, 'secondary rate limit', {}, None)
+        real = hub.comment
+
+        def comment(number, text):
+            if number == 1:
+                raise limit
+            real(number, text)
+        hub.comment = comment
+        report = aggregate.process(hub, self.data, self.now)
+        self.assertEqual(list(self.registry()), [2])
+        self.assertNotIn(1, hub.closed)
+        self.assertTrue(any('#1 refusal pending' in line for line in report), report)
 
     def test_a_scan_confirmed_at_once_is_said_to_be_published(self):
         hub = FakeHub()

@@ -13,6 +13,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -117,7 +118,8 @@ def _reject_unowned_controls(destination: Path) -> None:
 
 def _uninstaller(destination: Path) -> str:
     # Keep settings and any unrelated files in the chosen directory.
-    escaped = str(destination).replace("'", "''")
+    # PowerShell ends a quoted string at the typographic apostrophes too, not only at the straight one.
+    escaped = re.sub("(['\u2018-\u201b])", r"\1\1", str(destination))
     return r"""$ErrorActionPreference = 'Stop'
 $root = '{root}'
 if (-not (Test-Path -LiteralPath $root -PathType Container)) {{ throw 'Installation path changed.' }}

@@ -1100,6 +1100,9 @@ class SyncWindow:
         self.helper_release = None  # a newer Forever Flip Sync for this channel
         self.helper_text = tk.StringVar(value='Checking for updates…')
         self.helper_running = self.helper_cancel = False
+        self.helper_restart = False  # a new Sync is downloaded and runs from the next start
+        self.next_helper = time.monotonic() + 2  # the window first
+        self.helper_failures = self.update_failures = 0
         self.game = self.session = None
         self.busy = self.closing = False
         self.next_check = 0.0
@@ -1157,6 +1160,9 @@ class SyncWindow:
         self.window_style()
         root.after(100, self.window_style)  # once the window exists for Windows, the title bar follows the theme
         root.bind_all('<MouseWheel>', self.wheel)
+        if root.tk.call('tk', 'windowingsystem') == 'x11':  # there Tk 8.6 sends the wheel as two buttons
+            root.bind_all('<Button-4>', self.wheel)
+            root.bind_all('<Button-5>', self.wheel)
         root.bind('<Destroy>', self.cancel_layout, add='+')
 
         self.build()
@@ -1168,7 +1174,6 @@ class SyncWindow:
         self.layout()
         root.after(50, self.discover)
         root.after(60, self.check_account)
-        root.after(2000, self.check_helper)
         root.after(100, self.poll)
         self.theme_job = root.after(1000, self.watch_theme)
         if getattr(args, 'tray', False):
@@ -1495,7 +1500,8 @@ class SyncWindow:
         try:
             region = c.cget('scrollregion').split()
             if len(region) == 4 and float(region[3]) > c.winfo_height() + 1:
-                c.yview_scroll(-int(event.delta / 120) * 3, 'units')
+                turns = {4: 1, 5: -1}.get(event.num) or int(event.delta / 120)
+                c.yview_scroll(-turns * 3, 'units')
         except (tk.TclError, ValueError):
             pass
 
@@ -1904,16 +1910,19 @@ class SyncWindow:
     # Forever Flip Sync's own updates
 
     def check_helper(self):
-        if self.helper_running or self.closing:
+        """Looks for a newer Sync. Not once one is downloaded: the new file is in place already, so the
+        answer would be "up to date" and take Restart away from the build that still runs."""
+        if self.helper_running or self.helper_restart or self.closing:
             return
         self.helper_running = True
+        self.next_helper = time.monotonic() + self.core.UPDATE_EVERY
         config = dict(self.config)
 
         def work():
             try:
                 self.events.put(('helper', self.core.check_helper(config)))
             except Exception as error:
-                self.events.put(('helper_error', self.core.describe(error)))
+                self.events.put(('helper_check_error', self.core.describe(error)))
         threading.Thread(target=work, daemon=True).start()
 
     def show_helper(self, status):
@@ -1937,7 +1946,7 @@ class SyncWindow:
             self.helper_text.set(f'{current} (sources) — {named}{beta} is out')
 
     def helper_action(self):
-        if getattr(self, 'helper_restart', False):
+        if self.helper_restart:
             self.restart_app()
             return
         if self.helper_running:
@@ -2078,16 +2087,30 @@ class SyncWindow:
         finally:
             menu.grab_release()
 
-    def remove_install(self, ask=True):
-        active = profiles.active_install(self.config)
-        if self.busy or self.updating or not active or len(self.config.get('installs') or []) <= 1:
+    def remove_install(self, ask=True, gone=None):
+        """Takes the active game out of the list, or `gone`, an entry whose folder is not there any more."""
+        install = gone or profiles.active_install(self.config)
+        installs = self.config.get('installs') or []
+        if self.busy or self.updating or not install or len(installs) <= 1:
             return
-        if ask and not messagebox.askyesno('Remove installation', f'Stop syncing {active["game"]}?\n\nThe game '
-                                           'folder and its files stay; you can add it again from this list.', parent=self.root):
+        # The game shown next: the one shown now unless it is the one that goes, else any that is there.
+        left = [i['game'] for i in installs if i['id'] != install['id']]
+        if self.game and not profiles.same_path(self.game, install['game']):
+            left.insert(0, self.game)
+        following = next((game for game in left if normalize_game(game)), None)
+        if following is None:
+            messagebox.showerror('Remove installation', 'No other game in the list can be found now. '
+                                 'Add a game folder first.', parent=self.root)
+            return
+        question = (f'{install["game"]} was not found. Remove it from the list?\n\nKeep it if it is on a drive that '
+                    'is not connected now.' if gone else
+                    f'Stop syncing {install["game"]}?\n\nThe game folder and its files stay; you can add it again '
+                    'from this list.')
+        if ask and not messagebox.askyesno('Remove installation', question, parent=self.root):
             return
         config = copy.deepcopy(self.config)
-        profiles.remove_install(config, active['id'])
-        self.select_game(config['game'], config)
+        profiles.remove_install(config, install['id'])
+        self.select_game(following, config)
 
     def state_file(self, game=None):
         """The active installation's sync state (what was shared, the community exchange)."""
@@ -2287,6 +2310,10 @@ class SyncWindow:
             return
         game = normalize_game(value)
         if game is None:
+            gone = profiles.find_install(self.config, value)
+            if gone and len(self.config['installs']) > 1:
+                self.remove_install(gone=gone)
+                return
             messagebox.showerror('Choose WoW Forever', 'Choose the Forever game folder or its parent installation folder.', parent=self.root)
             return
         changed = self.game is None or not profiles.same_path(self.game, game)
@@ -2303,6 +2330,7 @@ class SyncWindow:
         self.game, self.session = game, None
         if changed:  # another installation: its own addon, prices and state
             self.addon_release, self.next_update, self.next_check = None, 0.0, 0.0
+            self.update_failures = 0
             self.addon_text.set('Checking for updates…')
             self.last_sync.set('Not synced yet')
             self.price_result.set('')
@@ -2550,8 +2578,12 @@ class SyncWindow:
             self.updating = False
             self.picker.state(['disabled'] if self.busy else ['!disabled'])
             if kind == 'addon':
+                self.update_failures = 0
                 self.show_addon(value)
             else:
+                self.update_failures += 1
+                if self.next_update:  # 0: the player changed the options meanwhile, so it looks at once
+                    self.next_update = time.monotonic() + self.core.update_retry(self.update_failures)
                 self.addon_text.set('Could not check for updates')
                 self.core.log(f'Addon update: {value}.')
                 self.refresh_update_button()
@@ -2559,8 +2591,15 @@ class SyncWindow:
             self.report = value
             self.request_layout()
         elif kind == 'helper':
-            self.helper_running = False
+            self.helper_running, self.helper_failures = False, 0
             self.show_helper(value)
+        elif kind == 'helper_check_error':
+            self.helper_running = False
+            self.helper_failures += 1
+            self.next_helper = time.monotonic() + self.core.update_retry(self.helper_failures)
+            if not self.helper_release:  # one found earlier stays on offer
+                self.helper_text.set('Could not check for updates')
+            self.core.log(f'Forever Flip Sync update: {value}.')
         elif kind == 'helper_progress':
             done, total = value
             if total:
@@ -2709,6 +2748,8 @@ class SyncWindow:
             self.flush_log(log_lines)
         if not self.updating and not self.closing and self.game and time.monotonic() >= self.next_update:
             self.start_update()
+        if not self.closing and time.monotonic() >= self.next_helper:
+            self.check_helper()
         if not self.closing and time.monotonic() >= self.next_prices:
             self.next_prices = time.monotonic() + 60
             try:
@@ -2784,8 +2825,13 @@ def launch(args, config, folder, core):
     _set_dpi_awareness()
     instance = single_instance.Instance()
     if not instance.first:
-        if not getattr(args, 'tray', False):  # a start at sign-in stays quiet
-            instance.ask_to_show()
+        # A start at sign-in stays quiet.
+        if not getattr(args, 'tray', False) and instance.ask_to_show() is False:
+            root = tk.Tk()
+            root.withdraw()
+            messagebox.showinfo(PRODUCT, 'Sync is already running as administrator, so Windows does not let this '
+                                'start open its window. Open it from its tray icon, or quit it there first.', parent=root)
+            root.destroy()
         instance.close()
         return 0
     self_update.cleanup(self_update.running_executable())  # what a finished self-update left behind

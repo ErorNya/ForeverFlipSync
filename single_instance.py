@@ -15,6 +15,7 @@ import sys
 # Keep the mutex shared with installed copies, which may still be running during an update.
 NAME = "ForeverFlipSync"
 ALREADY_EXISTS = 183
+ACCESS_DENIED = 5
 
 
 class Instance:
@@ -39,7 +40,8 @@ class Instance:
         kernel.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
         self.kernel = kernel
         self.mutex = kernel.CreateMutexW(None, False, f"Local\\{name}.mutex")
-        self.first = ctypes.get_last_error() != ALREADY_EXISTS
+        # A copy run as administrator owns a mutex this one may not even open: no handle, error 5.
+        self.first = ctypes.get_last_error() not in (ALREADY_EXISTS, ACCESS_DENIED)
         self.event = kernel.CreateEventW(None, False, False, f"Local\\{name}.show")  # auto-reset
 
     def _linux(self, name: str) -> None:
@@ -52,14 +54,16 @@ class Instance:
             # Bound by the running copy. Any other failure (no AF_UNIX) leaves this one running alone.
             self.first = error.errno != errno.EADDRINUSE
 
-    def ask_to_show(self) -> None:
-        if self.event:
-            self.kernel.SetEvent(self.event)
+    def ask_to_show(self) -> bool:
+        """Asks the running copy for its window. False when Windows does not let this one reach it."""
+        if self.kernel is not None:
+            return bool(self.event and self.kernel.SetEvent(self.event))
         if self.sock is not None and not self.first:
             try:
                 self.sock.sendto(b"show", self.address)
             except OSError:  # the first copy has just ended
                 pass
+        return True
 
     def asked(self) -> bool:
         if self.sock is not None and self.first:

@@ -49,7 +49,10 @@ PACKS = "site-packs"
 UPLOAD = 2000  # journal entries a request; the site takes up to 5000
 UPLOAD_BYTES = 512 * 1024
 COMPRESS_FROM = 256 * 1024
-JOURNAL_VERSION = 2  # Re-read the saved journal once to recover previously collapsed same-second fills.
+# Another number makes every saved journal go up once more; the site keeps an entry it has already. 2: fills
+# of the same second had been taken for one. 3: entries booked late had been skipped.
+JOURNAL_VERSION = 3
+PROFILES = 60  # characters a request; the site refuses one with more
 KINDS = ("buy", "sell", "post", "vendor", "expired", "cancel", "return")
 
 # The site's house ids (site/export.py): ruleset -> Alliance, Horde, Neutral.
@@ -79,6 +82,14 @@ class LinkError(RuntimeError):
 
 class SignedOut(LinkError):
     """The site no longer knows the token: signed out there, or it expired."""
+
+
+class Busy(LinkError):
+    """The site cannot answer now (too many requests, or an error of its own); it may in a while."""
+
+
+class Preparing(Busy):
+    """Nobody has asked for this house's seven-day prices lately, so the site is still making them."""
 
 
 def site_url(config: dict | None = None) -> str:
@@ -160,8 +171,18 @@ def _call(site: str, path: str, body=None, token: str | None = None, agent: str 
         if exc.code == 401 and token:
             raise SignedOut("the site no longer knows this helper; sign in to the site again") from exc
         if exc.code == 429:
-            raise LinkError("the site is busy; try again in a few minutes") from exc
-        raise LinkError(f"the site answered {exc.code} {exc.reason}") from exc
+            raise Busy("the site is busy; try again in a few minutes") from exc
+        if exc.code == 503 and path.startswith("/api/sync/free?") and "being prepared" in _refusal(exc):
+            raise Preparing("the site is still preparing these prices; try again in a minute") from exc
+        raise (Busy if exc.code >= 500 else LinkError)(f"the site answered {exc.code} {exc.reason}") from exc
+
+
+def _refusal(exc: urllib.error.HTTPError) -> str:
+    """The start of the text the site sent with an error."""
+    try:
+        return exc.read(300).decode("utf-8", "replace")
+    except (AttributeError, OSError, ValueError, http.client.HTTPException):  # no body, or it broke off
+        return ""
 
 
 # Signing in
@@ -193,7 +214,13 @@ def wait_for_token(site: str, device: dict, cancelled=lambda: False, sleep=time.
             sleep(0.25)
         if clock() >= deadline:
             break
-        answer = _call(site, "/api/sync/token", {"device_code": device["device_code"]}, agent=agent)
+        try:
+            answer = _call(site, "/api/sync/token", {"device_code": device["device_code"]}, agent=agent)
+        except (Busy, http.client.HTTPException, OSError, ValueError) as exc:
+            # The code stays valid on the site, so one lost answer must not end the sign-in.
+            if isinstance(exc, Busy):
+                interval += 5
+            continue
         if cancelled():
             if answer.get("access_token"):
                 _revoke(site, answer["access_token"], agent)
@@ -503,13 +530,23 @@ def free_prices(game: pathlib.Path, site: str, scopes: set[str], agent: str = "F
             # Only validated rows of this public market enter the comparison.
             params["digest"] = hashlib.sha256(merged_prices([prior]).encode()).hexdigest()
         query = urllib.parse.urlencode(params)
-        try:
-            feed = _call(site, "/api/sync/free?" + query, agent=agent, timeout=120,
-                         transfer=lambda pct: progress(f"Downloading {scope} prices… {pct}%"))
-        except LinkError as exc:
-            if "answered 404" in str(exc):
-                return {}
-            raise
+        started = time.monotonic()
+        while True:
+            try:
+                feed = _call(site, "/api/sync/free?" + query, agent=agent, timeout=120,
+                             transfer=lambda pct: progress(f"Downloading {scope} prices… {pct}%"))
+                break
+            except Preparing:
+                # The site goes on making the pack after its answer. It takes 24 requests an hour from one
+                # address, so ask a few times only.
+                if time.monotonic() - started >= 180:
+                    raise
+                progress(f"Preparing {scope} prices…")
+                time.sleep(20)
+            except LinkError as exc:
+                if "answered 404" in str(exc):
+                    return {}
+                raise
         if feed.get("scope", scope) != scope or feed.get("region", region) != region or feed.get("house", house) != house:
             raise LinkError("The site returned a different auction house")
         progress(f"Checking {scope} prices…")
@@ -639,7 +676,11 @@ def profiles(text: str, key: bytes, *, chars=None) -> list[dict]:
 
 
 def _journal_rows(chars, key, sent, newest):
-    """Keep the original file order and count same-second fills across request boundaries."""
+    """Keep the original file order and count same-second fills across request boundaries.
+
+    The addon books some entries late, with the time of the click (a cancel, once its mail came), so
+    they stand behind newer ones. Everything from the first entry at the mark on is sent, whatever its
+    time; the site ignores what it has."""
     for owner, char in chars.items():
         journal = char.get("journal") if isinstance(char, dict) else None
         if not isinstance(journal, (list, dict)) or not isinstance(owner, str):
@@ -648,14 +689,14 @@ def _journal_rows(chars, key, sent, newest):
         houses = {site_scope(e["scope"]) if isinstance(e["scope"], str) else None
                   for e in entries if isinstance(e, dict) and e.get("scope") is not None}
         house = next(iter(houses)) if len(houses) == 1 else None
-        occurrences = Counter()
+        occurrences, reached = Counter(), False
         who = char_id(key, owner)
         last = sent.get(owner, 0)
         for e in entries:
             if not isinstance(e, dict):
                 continue
             at, kind, item = e.get("at"), e.get("kind"), item_of(e.get("key"))
-            if not isinstance(at, (int, float)) or at < last or kind not in KINDS or item is None:
+            if not isinstance(at, (int, float)) or kind not in KINDS or item is None:
                 continue
             raw = e.get("scope")
             scope = house if raw is None else site_scope(raw) if isinstance(raw, str) else None
@@ -667,6 +708,9 @@ def _journal_rows(chars, key, sent, newest):
             # splitting requests so repeating a batch or the newest second keeps the same identities.
             identity = (scope, row["at"], kind, item, row["units"], row["amount"])
             occurrences[identity] += 1
+            reached = reached or at >= last
+            if not reached:
+                continue
             row["occurrence"] = occurrences[identity]
             if isinstance(e.get("plan"), (int, float)):
                 row["plan"] = int(e["plan"])
@@ -818,7 +862,9 @@ def _send_profiles(site, token, agent, link, path, key, *, rows=None) -> None:
     if seen.get(str(path)) == stamp:
         return
     try:
-        _call(site, "/api/sync/profile", {"characters": rows}, token=token, agent=agent, timeout=60)
+        for start in range(0, len(rows), PROFILES):
+            _call(site, "/api/sync/profile", {"characters": rows[start:start + PROFILES]}, token=token, agent=agent,
+                  timeout=60)
     except LinkError as exc:
         if "answered 404" in str(exc):
             return
@@ -952,9 +998,11 @@ def exchange(game: pathlib.Path, folder: pathlib.Path, site: str, token: str, st
             link.setdefault("packs", {})[key] = at
             fresh = True
         elif feed.get("at") is None:
-            # An unpublished neutral house must not block fresh faction prices.
+            # The site has nothing for this house. The others are installed all the same, and what
+            # Data.lua holds for this one stays. A neutral house is often empty: not worth a word.
             if scope not in companions:
                 missing.append(scope)
+                pack = None
         elif feed["at"] != since or not (pack or bundled):
             raise LinkError("The site could not confirm the requested price snapshot")
         if pack:
@@ -975,15 +1023,15 @@ def exchange(game: pathlib.Path, folder: pathlib.Path, site: str, token: str, st
                 if isinstance(row, dict):
                     sells.append({**row, "scope": scope})
     installed = False
-    if prices_only and (locked or missing):
-        if locked:
-            raise LinkError("Site price packs are unavailable on this account")
+    if prices_only and locked:
+        raise LinkError("Site price packs are unavailable on this account")
+    if prices_only and missing and not prices:
         raise LinkError("No current site prices for " + ", ".join(missing) + ". Installed prices were kept")
     now, clock = int(time.time()), int(site_now())
     link["clock_skew"] = round(_skew)
     latest = latest_prices(prices)
     times = {name: row[0] for name, row in latest.items()}
-    if prices and not locked and not missing:
+    if prices and not locked:
         expected = set(scopes_by_house.values())
         expected.update(companions)
         old_times = link.get("price_times", {})
@@ -1016,7 +1064,7 @@ def exchange(game: pathlib.Path, folder: pathlib.Path, site: str, token: str, st
         link["price_times"] = times
         if price_report is not None:
             price_report.update(houses=len(times), at=max(times.values()), installed=installed)
-    link.update(price_check=now, pack_locked=locked)
+    link.update(price_check=now, pack_locked=locked, price_missing=missing)
     if prices_only:
         if not prices:
             raise LinkError("Site price packs are unavailable on this account" if locked else
@@ -1036,12 +1084,13 @@ def exchange(game: pathlib.Path, folder: pathlib.Path, site: str, token: str, st
     target = json.dumps([site.rstrip("/"), identity, token if not identity else None]).encode()
     fingerprint = hmac.new(key, target, hashlib.sha256).hexdigest()
     if link.get("destination") != fingerprint:
-        for field in ("journal", "read", "listing_read"):
+        for field in ("journal", "read", "listing_read", "profiles"):
             link.pop(field, None)
         link["destination"] = fingerprint
     sent = link.setdefault("journal", {})
     if not tracking:
         link.pop("listing_read", None)
+    refused = None
     for path in saved_files:
         try:
             stamp = path.stat()
@@ -1071,8 +1120,14 @@ def exchange(game: pathlib.Path, folder: pathlib.Path, site: str, token: str, st
                 sent_total += len(batch)
             for owner, at in newest.items():
                 sent[owner] = max(sent.get(owner, 0), at)
-            link.setdefault("read", {})[str(path)] = [*mark, JOURNAL_VERSION]
-            _send_profiles(site, token, agent, link, path, key, rows=characters)
+            try:
+                _send_profiles(site, token, agent, link, path, key, rows=characters)
+            except SignedOut:
+                raise
+            except LinkError as exc:
+                refused = exc  # the listings still go up; without its mark the file is read again
+            else:
+                link.setdefault("read", {})[str(path)] = [*mark, JOURNAL_VERSION]
         if listings_due:
             committed = None
             for snapshot in listing_snapshots(chars, key, now):
@@ -1094,6 +1149,8 @@ def exchange(game: pathlib.Path, folder: pathlib.Path, site: str, token: str, st
                                   or (not snapshot["final"] and ack.get("pending") is not True)):
                     raise LinkError("The site did not finish the listing snapshot.")
             link.setdefault("listing_read", {})[str(path)] = listing_mark
+    if refused:
+        raise refused
     link["ok_at"] = now
     link.pop("read_only", None)
     link.pop("error", None)

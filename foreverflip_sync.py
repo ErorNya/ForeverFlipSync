@@ -44,7 +44,6 @@ import json
 import os
 import pathlib
 import re
-import shutil
 import subprocess
 import sys
 import time
@@ -70,7 +69,7 @@ import edition  # noqa: E402
 VERSION = "3.7.0-beta.3"
 DEFAULT_REPO = "ErorNya/ForeverFlip-Data"
 ADDON_REPO = "ErorNya/ForeverFlip"
-UPDATE_EVERY = 6 * 3600  # how often new addon releases are looked for
+UPDATE_EVERY = 6 * 3600  # how often new releases of the addon and of Sync are looked for
 API = "https://api.github.com"
 RAW_URL = "https://raw.githubusercontent.com/{repo}/main/shared/{file}"
 LOG_SINK = None
@@ -651,10 +650,9 @@ def download_shared(game: pathlib.Path, repo: str, uploaded: list[str] | None = 
     (folder / "ForeverFlip_Shared.toc").write_text(ffscan.pack_toc(ffscan.SHARED_TOC, game), encoding="utf-8")
     if not (folder / "Plans.lua").exists():  # the toc names it; the site link fills it
         (folder / "Plans.lua").write_text(site_link.plans_file([], int(time.time())), encoding="utf-8")
-    tmp = folder / "Data.lua.tmp"
-    tmp.write_text(ffscan.lua_data_file(texts, time.time(), uploaded, for_addon or None, LATEST.get(str(game))),
-                   encoding="utf-8")
-    shutil.move(str(tmp), str(folder / "Data.lua"))
+    # Swapped in whole: a /reload in the middle of a write would read half a file.
+    site_link._write(folder / "Data.lua",
+                     ffscan.lua_data_file(texts, time.time(), uploaded, for_addon or None, LATEST.get(str(game))))
     return downloaded
 
 
@@ -733,6 +731,13 @@ def addon_pass(game: pathlib.Path, config: dict, install: bool | None = None) ->
         version = addon_update.brand(release['version'])
         log(f"Forever Flip {version}{' (beta)' if release['beta'] else ''} is available. Run with --update-addon to install it.")
     return status
+
+
+def update_retry(failures: int) -> int:
+    """Seconds until the next look after `failures` failed ones in a row: 5 minutes, then twice as long
+    each time. Sync starts with Windows, often before the network is up, and waiting the whole six hours
+    left a PC that is on for less without updates."""
+    return min(UPDATE_EVERY, 300 * 2 ** min(max(failures, 1) - 1, 10))
 
 
 # Main loop
@@ -839,6 +844,8 @@ def _price_result(link, count, at, installed, first):
     detail = _price_count(sum(counts.values())) if counts and len(counts) == count else ""
     # Keep the result across restarts. A reminder to restart WoW belongs to this run only.
     link["price_result"] = f"{action}{detail} · {count} {houses} · latest {_when(at)}"
+    if link.get("price_missing"):
+        link["price_result"] += " · no site prices now for " + ", ".join(map(house_name, link["price_missing"]))
     suffix = ". Restart WoW" if first else ". Use /reload in game" if installed else ""
     return link["price_result"] + suffix
 
@@ -1014,7 +1021,7 @@ class SyncSession:
             done = site_link.free_prices(self.game, site_link.site_url(self.config), my_scopes(self.game),
                                          agent=f"ForeverFlipSync/{VERSION}", progress=progress, report=report)
             installed = report.pop("installed")
-            link.update(report, price_check=int(time.time()), pack_locked=False)
+            link.update(report, price_check=int(time.time()), pack_locked=False, price_missing=[])
             link.pop("error", None)
             return _price_result(link, done["houses"], max(report["price_times"].values()), installed, first)
         except (site_link.LinkError, HTTPException, OSError, ValueError) as exc:
@@ -1034,6 +1041,7 @@ class SyncSession:
             return None
         first = not (self.game / "Interface/AddOns/ForeverFlip_Official/ForeverFlip_Official.toc").is_file()
         report = {}
+        known = (self.state.get("site") or {}).get("price_missing")
         try:
             done = site_link.exchange(self.game, folder, site_link.site_url(self.config), token, self.state,
                                       my_scopes(self.game), [] if self.download_only else saved_variable_files(self.game),
@@ -1046,6 +1054,9 @@ class SyncSession:
             _price_result(self.state["site"], report["houses"], report["at"], report["installed"], first)
         if done["official"]:
             log("Site: new hourly prices for your auction houses. In game, use /reload to read them.")
+        missing = self.state["site"].get("price_missing") if self.state.get("site") else None
+        if missing and missing != known:  # once, not on every pass
+            log("Site: no prices are published now for " + ", ".join(map(house_name, missing)) + ".")
         if done["sent"]:
             log(f"Site: sent {done['sent']} journal entries.")
         return done
@@ -1353,15 +1364,18 @@ def _main(args, instance=None) -> int:
     elif edition.FULL and site_link.load_token(folder):
         mode += ", private site sync on"
     log(f"Forever Flip Sync {addon_update.sync_brand(VERSION)}: {game}. {mode}.")
-    next_update = 0.0
+    next_update, update_failures = 0.0, 0
     while True:
         failed = False
         if not args.once and time.monotonic() >= next_update:
             next_update = time.monotonic() + UPDATE_EVERY
             try:
                 addon_pass(game, config)
+                update_failures = 0
             except (addon_update.UpdateError, HTTPException, OSError, ValueError) as exc:
                 log(f"Addon update: {describe(exc)}.")
+                update_failures += 1
+                next_update = time.monotonic() + update_retry(update_failures)
         if instance is not None and instance.asked():
             log("The window was asked for, but this console copy is running. Stop it to open the window.")
         try:

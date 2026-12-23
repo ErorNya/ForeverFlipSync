@@ -6,6 +6,7 @@ import os
 import pathlib
 import tempfile
 import unittest
+import urllib.error
 from unittest.mock import patch
 
 import foreverflip_sync as helper
@@ -32,7 +33,10 @@ def answers(*replies):
 
     def post(url, fields, agent):
         calls.append((url, fields))
-        return replies.pop(0)
+        reply = replies.pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
     return post, calls
 
 
@@ -66,6 +70,15 @@ class DeviceFlowTests(unittest.TestCase):
             self.wait({'error': 'expired_token'})
         with self.assertRaisesRegex(github_login.LoginError, 'cancelled'):
             self.wait(cancelled=lambda: True)
+
+    def test_a_lost_answer_does_not_end_the_sign_in(self):
+        def error(code):
+            return urllib.error.HTTPError('u', code, 'x', {}, None)
+        token, calls, _ = self.wait(urllib.error.URLError('offline'), TimeoutError(), error(502),
+                                    json.JSONDecodeError('x', '', 0), {'access_token': 'gho_x'})
+        self.assertEqual((token, len(calls)), ('gho_x', 5))
+        with self.assertRaises(urllib.error.HTTPError):
+            self.wait(error(404), {'access_token': 'gho_x'})
 
     def test_the_code_runs_out(self):
         clock = Clock()
@@ -102,6 +115,28 @@ class TokenStorageTests(unittest.TestCase):
         github_login.forget(self.folder)
         self.assertIsNone(github_login.load_token(self.folder))
         github_login.forget(self.folder)  # forgetting twice is fine
+
+    @unittest.skipIf(os.name == 'nt', 'Windows encrypts the file instead')
+    def test_the_token_is_never_readable_by_others(self):
+        modes = []
+        real = os.open
+
+        def watched(path, flags, mode=0o777, **kw):
+            fd = real(path, flags, mode, **kw)
+            modes.append(os.fstat(fd).st_mode & 0o777)
+            return fd
+        old = os.umask(0o022)
+        self.addCleanup(os.umask, old)
+        with patch.object(github_login.os, 'open', watched):
+            github_login.save_token(self.folder, 'gho_secret_value')
+        self.assertEqual(modes, [0o600])
+        self.assertEqual((self.folder / github_login.TOKEN_FILE).stat().st_mode & 0o777, 0o600)
+
+    def test_a_temporary_file_left_by_a_broken_save_is_replaced(self):
+        (self.folder / github_login.TOKEN_FILE).with_suffix('.tmp').write_bytes(b'old and longer than the new one' * 40)
+        github_login.save_token(self.folder, 'gho_new')
+        self.assertEqual(github_login.load_token(self.folder), 'gho_new')
+        self.assertEqual([p.name for p in self.folder.iterdir()], [github_login.TOKEN_FILE])
 
     def test_a_damaged_file_reads_as_signed_out(self):
         (self.folder / github_login.TOKEN_FILE).write_bytes(b'DPAPI1' + b'\x00garbage')

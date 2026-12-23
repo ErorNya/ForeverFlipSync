@@ -9,6 +9,7 @@ import tempfile
 import threading
 import time
 import unittest
+import urllib.error
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
@@ -110,6 +111,21 @@ class Houses(unittest.TestCase):
 
 
 class SignIn(unittest.TestCase):
+    def test_a_lost_answer_does_not_end_the_sign_in(self):
+        def answer(code):
+            return urllib.error.HTTPError("u", code, "x", {}, io.BytesIO(b""))
+        clock = Clock()
+        replies = [urllib.error.URLError("offline"), TimeoutError(), answer(502), answer(429),
+                   io.BytesIO(b'{"access_token": "t1"}')]
+        replies[-1].headers = {}
+        with patch.object(site_link.urllib.request, "urlopen", side_effect=replies):
+            self.assertEqual(site_link.wait_for_token("https://s", {"device_code": "d", "interval": 1},
+                                                      sleep=clock.sleep, clock=clock), "t1")
+        self.assertEqual(clock(), 1 + 1 + 1 + 6 + 11)  # a busy site is asked less often
+        with patch.object(site_link.urllib.request, "urlopen", side_effect=answer(400)), \
+                self.assertRaisesRegex(site_link.LinkError, "400"):
+            site_link.wait_for_token("https://s", {"device_code": "d", "interval": 1}, sleep=clock.sleep, clock=clock)
+
     def test_only_a_valid_user_code_can_be_shown_on_the_configured_site(self):
         reply = {"device_code": "private", "user_code": "BCDF-GHJK", "verification_uri": "https://other.invalid"}
         with patch.object(site_link, "_call", return_value=reply):
@@ -258,6 +274,17 @@ class Files(unittest.TestCase):
         retry, _ = site_link.journal_entries(chars, b"s", sent)
         self.assertEqual(retry[:-1], rows[1:])
         self.assertEqual(retry[-1]["occurrence"], 3)
+
+    def test_an_entry_booked_late_behind_a_newer_one_is_sent(self):
+        sale = dict(at=200, kind="sell", key="c:7", scope="EU Normal-Alliance", qty=1, amount=20)
+        cancel = dict(sale, at=150, kind="cancel")
+        entries = [dict(sale, at=100), dict(cancel), sale]
+        chars = {"a": {"journal": entries}}
+        _, sent = site_link.journal_entries(chars, b"s", {})
+        entries.append(dict(cancel))  # the addon books it with the time of the click
+        rows, newest = site_link.journal_entries(chars, b"s", sent)
+        self.assertEqual([(r["kind"], r["at"], r["occurrence"]) for r in rows], [("sell", 200, 1), ("cancel", 150, 2)])
+        self.assertEqual(newest, {"a": 200})
 
 
 class Exchange(unittest.TestCase):
@@ -420,6 +447,29 @@ class Exchange(unittest.TestCase):
         self.assertCountEqual(requests, [111, 114])
         self.assertEqual(report["price_times"], {alliance: 100, horde: 120, neutral: 120})
 
+    def test_prices_the_site_is_still_preparing_are_waited_for(self):
+        home = "EU Normal-Alliance"
+        text = pack({home: 100}, [f"FF3|{home}|{ffscan.enc36(100)}|c:1,a,9,1,"])
+        def preparing(*_a, **_k):
+            return urllib.error.HTTPError("u", 503, "Service Unavailable", {}, io.BytesIO(
+                b"prices are being prepared, try again in a minute"))
+        ready = io.BytesIO(json.dumps({"scope": home, "official": text, "at": 100}).encode())
+        ready.headers = {}
+        clock, said = Clock(), []
+        with patch.object(site_link.time, "sleep", clock.sleep), patch.object(site_link.time, "monotonic", clock):
+            with patch.object(site_link.urllib.request, "urlopen", side_effect=[preparing(), ready]):
+                self.assertEqual(site_link.free_prices(self.game, "https://s", {home}, progress=said.append)["at"], 100)
+            self.assertIn(f"Preparing {home} prices…", said)
+            with patch.object(site_link.urllib.request, "urlopen", side_effect=[preparing() for _ in range(30)]) as asked, \
+                    self.assertRaisesRegex(site_link.LinkError, "still preparing"):
+                site_link.free_prices(self.game, "https://s", {home})
+            self.assertLessEqual(asked.call_count, 12)  # the site takes 24 an hour from one address
+            down = urllib.error.HTTPError("u", 503, "Service Unavailable", {}, io.BytesIO(b"<html>maintenance"))
+            with patch.object(site_link.urllib.request, "urlopen", side_effect=down) as asked, \
+                    self.assertRaisesRegex(site_link.LinkError, "answered 503"):
+                site_link.free_prices(self.game, "https://s", {home})
+            self.assertEqual(asked.call_count, 1)
+
     def test_automatic_and_manual_downloads_follow_only_this_installs_characters(self):
         game = self.game / "_forever_"
         state = {}
@@ -496,6 +546,39 @@ class Exchange(unittest.TestCase):
                                         {home, neutral}, [], prices_only=True)
         self.assertTrue(result["installed"])
         self.assertEqual(state["site"]["price_times"], {home: 120})
+
+    def test_a_house_the_site_has_nothing_for_does_not_hold_back_the_others(self):
+        home, other = "EU Normal-Alliance", "EU Hardcore-Alliance"
+        state, data = {}, self.game / "Interface/AddOns/ForeverFlip_Official/Data.lua"
+        published, stamp = {other}, 100
+
+        def feed(_site, path, **_):
+            house = parse_qs(urlsplit(path).query)["house"][0]
+            scope = {"111": home, "112": other}[house]
+            if scope == other and other not in published:
+                return {"scope": scope, "at": None, "official": None}
+            return {"scope": scope, "at": stamp,
+                    "official": pack({scope: stamp}, [f"FF3|{scope}|{ffscan.enc36(stamp)}|c:1,a,9,1,"])}
+        session = helper.SyncSession(self.game, "o/r", state, self.folder / "state.json", None, False, download_only=True)
+        lines = []
+        with patch.object(helper, "config_dir", return_value=self.folder), patch.object(helper, "log", lines.append), \
+                patch.object(helper, "my_scopes", return_value={home, other}), \
+                patch.object(site_link, "load_token", return_value="token"), \
+                patch.object(site_link, "_call", side_effect=feed), patch.object(site_link.time, "time", return_value=150):
+            session.site_pass()
+            published.clear()
+            stamp = 120
+            session.site_pass()
+            installed = ffscan.read_price_pack(data.read_text(encoding="utf-8"))
+            self.assertEqual({k: v[0] for k, v in installed.items()}, {home: 120, other: 100})  # its last prices stay
+            self.assertEqual(state["site"]["price_times"], {home: 120, other: 100})
+            session.site_pass()
+            self.assertEqual(sum("no prices are published" in line for line in lines), 1, lines)
+            self.assertIn("no site prices now for EU Hardcore (Alliance)", session.download_site_prices())
+            data.unlink()
+            state.clear()
+            session.site_pass()
+        self.assertEqual(set(ffscan.read_price_pack(data.read_text(encoding="utf-8"))), {home})
 
     def test_expired_neutral_cache_cannot_block_a_new_faction_snapshot(self):
         home, neutral = "EU Normal-Alliance", "EU Normal-Neutral"
@@ -918,6 +1001,37 @@ class Exchange(unittest.TestCase):
                                  ["/api/sync/journal", "/api/sync/listings"])
                 for private in (self.user, self.account, "first-token", "new-token"):
                     self.assertNotIn(private, repr(state))
+
+    def test_characters_go_to_a_newly_linked_account_and_again_after_a_failure(self):
+        profile = '["profile"] = {["at"] = 100, ["class"] = "MAGE", ["level"] = 60},\n'
+        listings = '["ownedSnapshots"] = {["EU Normal-Alliance"] = {["at"] = %d, ["revision"] = 1, ["complete"] = true,\n' \
+                   '["rows"] = {["712"] = {["key"]="c:7", ["qty"]=1, ["price"]=55, ["expires"]=%d}}}},\n' \
+                   % (int(time.time()), int(time.time()) + 800)
+        self.saved.write_text(SAVED.replace('["journal"]', profile + listings + '["journal"]', 1), encoding="utf-8")
+        self.track = self.accept = True
+        state, ordinary, failing = {}, self.site, True
+
+        def site(_site, path, body=None, token=None, **_):
+            if path != "/api/sync/profile":
+                return ordinary(_site, path, body, token)
+            self.calls.append((path, body, token))
+            if failing:
+                raise site_link.Busy("the site answered 502 Bad Gateway")
+            return {}
+
+        def sent(path):
+            return sum(call[0] == path for call in self.calls)
+        self.site = site
+        with self.assertRaisesRegex(site_link.LinkError, "502"):
+            self.run_pass(state)
+        self.assertEqual((sent("/api/sync/profile"), sent("/api/sync/listings")), (1, 1), "the listings still go up")
+        failing = False
+        self.run_pass(state)
+        self.run_pass(state)
+        self.assertEqual((sent("/api/sync/profile"), sent("/api/sync/listings")), (2, 1))
+        self.account = "2:124"  # signed out and linked to another account
+        self.run_pass(state)
+        self.assertEqual(sent("/api/sync/profile"), 3)
 
     def test_private_listing_consent_retry_and_empty_snapshot(self):
         now = int(time.time())

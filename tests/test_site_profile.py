@@ -89,6 +89,15 @@ class ProfileTests(unittest.TestCase):
             with patch.object(site_link, "_call", old_site):
                 site_link._send_profiles("https://x", "t", "a", {}, path, self.key)
 
+    def test_no_request_holds_more_characters_than_the_site_takes(self):
+        sizes, link = [], {}
+        rows = [{"char": n} for n in range(61)]
+        path = pathlib.Path("ForeverFlip.lua")
+        with patch.object(site_link, "_call", lambda s, r, body=None, **_: sizes.append(len(body["characters"])) or {}):
+            site_link._send_profiles("https://x", "t", "a", link, path, self.key, rows=rows)
+            site_link._send_profiles("https://x", "t", "a", link, path, self.key, rows=rows)
+        self.assertEqual(sizes, [60, 1])
+
 
 if __name__ == "__main__":
     unittest.main()
