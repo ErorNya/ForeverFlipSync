@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased
+## [3.7.0](https://github.com/ErorNya/ForeverFlip/releases/tag/v3.7.0) - 2026-12-23
+
+**Forever Flip 0x37 + Sync 0xAE**
+
+- **Check the download before running Sync.** The 0xAE executable is unsigned. Compare its
+  SHA-256 with the digest beside `ForeverFlipSync.exe` on the release page.
 
 ### Added
 
