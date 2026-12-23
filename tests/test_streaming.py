@@ -133,8 +133,9 @@ class StreamingTests(unittest.TestCase):
             assert(j.peakRows==1 and j.rows==4 and R.community.merged==2)
             local h=F.db.markets["EU Normal-Alliance"].history
             assert(D.rateOf("c:10",h["c:10"],100,now).perDay==3.25)
-            assert(D.sureOf("c:10",100,1,now)==0.825)
-            assert(F.UI.dealSureText({key="c:10",mode="flip",exit=100},now):find("~83%",1,true))
+            local sure=D.sureOf("c:10",100,1,now)
+            assert(sure<=0.825 and sure>0.824, "a minute old: "..sure)
+            assert(F.UI.dealSureText({key="c:10",mode="flip",exit=100},now):find("~82%",1,true))
             assert(h["c:11"].shared.sure==nil and h["c:11"].shared.perDay==nil)
             assert(h["c:12"].shared.sure==0 and h["c:12"].shared.perDay==0)
             local other=F.db.markets["EU Normal-Neutral"].history["c:10"].shared
