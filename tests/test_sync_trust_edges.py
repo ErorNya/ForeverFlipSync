@@ -50,17 +50,22 @@ class ConfirmTests(unittest.TestCase):
         return {e['issue']: e['status'] for e in aggregate.load_registry(self.data)}
 
     def test_a_scan_with_no_lots_in_common_confirms_nothing(self):
+        # Bob is known: two newcomers confirm nothing whatever their lots are.
+        known_uploader(self.data, 'Bob', self.now)
         hub = ArchiveHub()
         hub.add_upload(make_scan(self.now - 3000, market()), 'Alice', 1)
         other = [(item + 20, count, buyout) for item, count, buyout in market()]
         hub.add_upload(make_scan(self.now - 60, other), 'Bob', 2)
-        self.assertEqual(self.statuses(hub), {1: 'pending', 2: 'pending'})
+        found = self.statuses(hub)
+        self.assertEqual((found[1], found[2]), ('pending', 'pending'))
 
     def test_an_uploader_does_not_confirm_their_own_scan(self):
+        known_uploader(self.data, 'Alice', self.now)
         hub = ArchiveHub()
         hub.add_upload(make_scan(self.now - 3000, market()), 'Alice', 1)
         hub.add_upload(make_scan(self.now - 60, market([(3, 5, 333)])), 'Alice', 2)
-        self.assertEqual(self.statuses(hub), {1: 'pending', 2: 'pending'})
+        found = self.statuses(hub)
+        self.assertEqual((found[1], found[2]), ('pending', 'pending'))
 
     def two_scans(self):
         hub = ArchiveHub()

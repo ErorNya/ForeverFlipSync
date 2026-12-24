@@ -1799,12 +1799,7 @@ class SyncWindow:
     def set_busy(self, value):
         self.busy = value
         if value:
-            if getattr(self, 'progress_reset_job', None) is not None:
-                try:
-                    self.root.after_cancel(self.progress_reset_job)
-                except tk.TclError:
-                    pass
-                self.progress_reset_job = None
+            cancel_progress_reset(self)
             self.progress_value = 0.02
             self.progress_message = 'Starting sync…'
         else:
@@ -1859,12 +1854,7 @@ class SyncWindow:
         self.progress_value = 1.0 if success else 0.0
         self.progress_message = 'Complete' if success else 'Ready'
         self.update_progress_display()
-        old = getattr(self, 'progress_reset_job', None)
-        if old is not None:
-            try:
-                self.root.after_cancel(old)
-            except tk.TclError:
-                pass
+        cancel_progress_reset(self)
         if success and not getattr(self, 'closing', False):
             self.progress_reset_job = self.root.after(1200, self.reset_progress)
 
@@ -2013,12 +2003,7 @@ class SyncWindow:
             self.tone('warn')
             return
         self.helper_running, self.helper_cancel = True, False
-        if getattr(self, 'progress_reset_job', None) is not None:
-            try:
-                self.root.after_cancel(self.progress_reset_job)
-            except tk.TclError:
-                pass
-            self.progress_reset_job = None
+        cancel_progress_reset(self)
         self.helper_text.set(f'Downloading {addon_update.sync_brand(release["version"])}…')
         if not self.busy:
             self.progress_value, self.progress_message = 0.02, 'Downloading Sync update…'
@@ -2494,29 +2479,8 @@ class SyncWindow:
     def download_free_prices(self):
         if self.busy or not self.game or self.closing:
             return
-        self.set_busy(True)
-        self.price_result.set('')
-        self.status.set('Downloading 7 days of prices…')
-        game = self.game
-        session = self.session
-
-        def work():
-            try:
-                current = session
-                if current is None:
-                    path = self.state_file(game)
-                    current = self.core.SyncSession(game, self.core.DEFAULT_REPO, self.core.load_state(path), path,
-                                                    None, False, self.config, download_only=True)
-                try:
-                    result = current.download_free_prices(
-                        progress=lambda message: self.events.put(('sync_progress', message)))
-                finally:
-                    self.events.put(('community', self.core.community_report(current.state)))
-                self.events.put(('prices_done', result))
-            except Exception as error:
-                sync_log.caught(error)
-                self.events.put(('prices_error', str(error)))
-        threading.Thread(target=work, daemon=True).start()
+        self.fetch_prices('Downloading 7 days of prices…',
+                          lambda session, progress: session.download_free_prices(progress=progress))
 
     def download_site_prices(self):
         if not WEBSITE_CONTROLS_ENABLED:
@@ -2528,9 +2492,14 @@ class SyncWindow:
             self.status.set('Sign in to the site under Data sources to download prices')
             self.tone('warn')
             return
+        self.fetch_prices('Checking hourly site prices…',
+                          lambda session, progress: session.download_site_prices(progress=progress))
+
+    def fetch_prices(self, status, download):
+        """Runs download(session, progress) in the background; a window without a session makes one for it."""
         self.set_busy(True)
         self.price_result.set('')
-        self.status.set('Checking hourly site prices…')
+        self.status.set(status)
         game = self.game
         session = self.session
 
@@ -2542,8 +2511,7 @@ class SyncWindow:
                     current = self.core.SyncSession(game, self.core.DEFAULT_REPO, self.core.load_state(path), path,
                                                     None, False, self.config, download_only=True)
                 try:
-                    result = current.download_site_prices(
-                        progress=lambda message: self.events.put(('sync_progress', message)))
+                    result = download(current, lambda message: self.events.put(('sync_progress', message)))
                 finally:
                     self.events.put(('community', self.core.community_report(current.state)))
                 self.events.put(('prices_done', result))
@@ -2861,6 +2829,16 @@ class SyncWindow:
             self.root.after_cancel(self.theme_job)
         self.tray.hide()
         self.root.destroy()
+
+
+def cancel_progress_reset(window):
+    """Keeps the "Complete" of the last run from clearing the progress of the one that starts now."""
+    if getattr(window, 'progress_reset_job', None) is not None:
+        try:
+            window.root.after_cancel(window.progress_reset_job)
+        except tk.TclError:
+            pass
+        window.progress_reset_job = None
 
 
 def _set_dpi_awareness():
