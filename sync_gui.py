@@ -10,6 +10,7 @@ from __future__ import annotations
 
 
 import copy
+import math
 import os
 import pathlib
 import queue
@@ -34,6 +35,7 @@ import svgicon
 import sync_log
 import profiles
 import schema
+import season
 import self_update
 import theme
 import tray
@@ -123,9 +125,16 @@ class Images:
 
     def app_icon(self, size):
         """The window icon of the current theme: a PNG file of the design system."""
-        key = ('app', C.name, size)
+        return self.picture(f'app/{C.name}-{size}.png')
+
+    def coin(self, size):
+        """The coin of the header: under snow from 25 December to 4 January."""
+        return season.greeting() and self.picture(f'winter/coin-{size}.png') or self.app_icon(size)
+
+    def picture(self, name):
+        key = ('picture', name)
         if key not in self.cache:
-            path = self.folder/'app'/f'{C.name}-{size}.png'
+            path = self.folder/name
             try:
                 self.cache[key] = tk.PhotoImage(master=self.root, file=str(path)) if path.is_file() else None
             except tk.TclError:
@@ -150,9 +159,10 @@ class Images:
 
     def texture(self):
         """The grain tile of the page, at this screen's scale (its pixels are DIPs)."""
-        key = ('texture', C.name, self.scale.k)
+        folder = 'winter' if season.greeting() else 'textures'
+        key = (folder, C.name, self.scale.k)
         if key not in self.cache:
-            path = self.folder/'textures'/f'background-{C.name}.png'
+            path = self.folder/folder/f'background-{C.name}.png'
             image = None
             try:
                 if path.is_file():
@@ -280,6 +290,18 @@ def chamfered(canvas, x, y, w, h, cut, fill, outline, corners='all', tags=()):
         pts = [x + c, y, x + w - c, y, x + w, y + c, x + w, y + h - c, x + w - c, y + h,
                x + c, y + h, x, y + h - c, x, y + c]
     return canvas.create_polygon(pts, fill=fill, outline=outline, width=1, tags=tags)
+
+
+def snowflake(canvas, x, y, r, turn, colour, width):
+    """Six arms with a pair of branches each, turned by `turn` degrees."""
+    def line(ax, ay, bx, by):
+        canvas.create_line(ax, ay, bx, by, fill=colour, width=width, capstyle='round')
+    for arm in range(6):
+        a = math.radians(arm * 60 - turn)
+        line(x, y, x + math.cos(a) * r, y + math.sin(a) * r)
+        fx, fy = x + math.cos(a) * r * .55, y + math.sin(a) * r * .55
+        for side in (-.9, .9):
+            line(fx, fy, fx + math.cos(a + side) * r * .36, fy + math.sin(a + side) * r * .36)
 
 
 # Hand-drawn widgets
@@ -1549,7 +1571,7 @@ class SyncWindow:
         cy = s(88 if stacked else 40)
         tags = ('header',)
         x, y = left, s(36 if stacked else 40)
-        coin = self.img.app_icon(min((40, 48, 64, 96, 128), key=lambda size: abs(size - s(40))))
+        coin = self.img.coin(min((40, 48, 64, 96, 128), key=lambda size: abs(size - s(40))))
         if coin:
             c.create_image(x, y, image=coin, anchor='w', tags=tags + ('coin',))
             x += coin.width() + s(8)
@@ -1614,10 +1636,11 @@ class SyncWindow:
             c.create_line(rule, s(21), rule, s(61), fill=C.page_line, tags=tags)
             px, room, ty, cap = rule + 1 + s(24), bx - s(16) - (rule + 1 + s(24)), s(31), s(52)
             self.header_bottom = s(78)
-        caption = tracked_width(f['caption'], SUBTITLE.upper(), s(1.8)) <= room
+        subtitle = season.greeting() or SUBTITLE
+        caption = tracked_width(f['caption'], subtitle.upper(), s(1.8)) <= room
         tracked(c, px, ty if caption else cy, HEADER_NAME.upper(), f['product'], C.text, s(3), tags=tags)
         if caption:
-            tracked(c, px, cap, SUBTITLE.upper(), f['caption'], C.page_muted, s(1.8), tags=tags)
+            tracked(c, px, cap, subtitle.upper(), f['caption'], C.page_muted, s(1.8), tags=tags)
         c.tag_raise('header')
 
     def draw_status(self):
@@ -1717,12 +1740,16 @@ class SyncWindow:
     def show_spinner(self):
         """The ring and its arc at the current angle, as one smooth picture."""
         c, (x, y, r, tone), s = self.bg, self.spin_at, self.s
-        angle = int(self.spin_angle // self.SPIN_STEP) * self.SPIN_STEP % 360
+        snow = season.greeting() is not None
+        # A snowflake looks the same every 60 degrees: it turns by that much while the ring makes a full turn.
+        angle = int(self.spin_angle / 6 // 3) * 3 if snow else int(self.spin_angle // self.SPIN_STEP) * self.SPIN_STEP % 360
         if angle == self.spin_shown:
             return
         box = (x - r - s(2), y - r - s(2), x + r + s(2), y + r + s(2))
 
         def paint(p):
+            if snow:
+                return snowflake(p, x, y, r + s(1), angle, tone, s(1.2))
             p.create_oval(x - r, y - r, x + r, y + r, outline=C.control_edge, width=s(2))
             p.create_arc(x - r, y - r, x + r, y + r, start=angle, extent=110, outline=tone, width=s(2))
         image, left, top = smooth.picture(c, box, paint)

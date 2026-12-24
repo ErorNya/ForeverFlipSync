@@ -193,6 +193,7 @@ working. The site address is unchanged.
 | `foreverflip_sync.py` | Transfer engine, retry state and the command-line entry point |
 | `site_link.py` | Device linking, official packs, plans, journal and private listing snapshots |
 | `sync_gui.py`, `smooth.py`, `tray.py` | The window, its drawing, the tray icon |
+| `season.py` | The window's look from 25 December to 4 January |
 | `ffscan.py` | Formats: SavedVariables reader, FFR1 full scans, the seal, the checks, FF1 summaries, `Data.lua` |
 | `game_location.py` | Finding and checking the WoW Forever installation |
 | `addon_update.py`, `self_update.py` | Addon updates from GitHub releases; updating the helper itself |
@@ -203,7 +204,7 @@ working. The site address is unchanged.
 | `schema.py` | Numbered upgrades of the settings and state files |
 | `profiles.py`, `autostart.py`, `single_instance.py` | Several game copies, start with Windows, one running copy |
 | `aggregate.py` | The aggregator, run by the data repository's workflow |
-| `assets/` | The design system "Quiet Terminal 2.0", `theme/` tokens, `icons/` SVG, `app/` and `tray/` icons, `textures/` and `app-icon.ico` |
+| `assets/` | The design system "Quiet Terminal 2.0", `theme/` tokens, `icons/` SVG, `app/` and `tray/` icons, `textures/`, `winter/` and `app-icon.ico` |
 | `tools/build_sync_helper.py` | Builds `ForeverFlipSync.exe` with PyInstaller and self-tests the frozen build |
 | `tools/sign_sync_helper.py` | Signs a copy or verifies a remotely signed release on Windows |
 
