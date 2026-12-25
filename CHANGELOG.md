@@ -7,6 +7,9 @@
 - **Winter from 25 December to 4 January.** The coin in the window wears snow, a few snowflakes stand still in the background, and the line under
   the name says Happy Winter Veil, then Happy New Year from 1 January. While Sync works, a snowflake turns in place of the
   ring. The tray icon stays the same, because it shows how the sync is going.
+- **Sync can update itself.** Switch on **Auto-update Sync** in the settings, and a new version is downloaded, checked and started without
+  a click. Sync waits for a running sync, a sign-in or an open dialog, and comes back in the tray if it was there. Windows tells you
+  once that the new version is installed. A version that did not run well on your PC is not installed again by itself. The switch is off by default.
 - **Sync keeps a small log file.** `logs/sync.log` in its settings folder (`%APPDATA%\ForeverFlipSync`) holds the last
   lines of the window and the details of a crash, so a problem from last night can still be read. It stays on your PC and
   leaves out your Windows user name, game account, characters, GitHub login and tokens.

@@ -18,7 +18,7 @@ run `Get-FileHash .\ForeverFlipSync.exe -Algorithm SHA256` in PowerShell and com
 result with the SHA-256 beside the EXE on GitHub.
 
 1. Exit WoW and quit Sync from the tray. Back up your addon, SavedVariables and Sync profile.
-2. Update `ForeverFlipSync.exe`. Use the same [release](https://github.com/ErorNya/ForeverFlip/releases)
+2. Update `ForeverFlipSync.exe` first. Use the same [release](https://github.com/ErorNya/ForeverFlip/releases)
    for both files. Leave **Beta versions** off for stable updates.
 3. Check **Game** and install the addon. Start WoW again and check `/ff diag` for `3.7.0`.
 4. Log in with your character and use `/reload`. In Sync, click **Auction prices → Get 7 day
@@ -54,7 +54,9 @@ result with the SHA-256 beside the EXE on GitHub.
   unchanged scan again. With no identified market, Sync leaves installed data alone.
 - **GitHub updates.** Sync looks for new addon and Sync releases when it starts and every six hours;
   **Check now** does it at once. **Auto-update addon** applies only to the addon. Choose
-  **Download** next to **Sync app** to update the helper. **Beta versions** includes pre-releases.
+  **Download** next to **Sync app** to update the helper, or switch on **Auto-update Sync** under
+  Settings: Sync then downloads its new version, checks it and restarts by itself. **Beta versions**
+  includes pre-releases.
 
 ## Maintainer build only
 
@@ -254,7 +256,7 @@ the default addon branch. CI builds a test executable without signing or publish
 Build the two Windows executables into separate folders. The `full` build is the maintainer's
 private Sync with the linked-site account features. The `public` build is the player download and
 the only one that the release workflow publishes. Signing is required for future stable releases,
-while `v3.6.0` and `v3.7.0` were each approved unsigned as a documented exception. The full build does
+while `v3.6.0`, `v3.7.0` and `v3.8.0` were each approved unsigned as a documented exception. The full build does
 not replace itself with the public release.
 
 ```powershell

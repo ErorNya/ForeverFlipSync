@@ -16,8 +16,8 @@ import sync_log
 
 FORM = "https://github.com/ErorNya/ForeverFlip/issues/new"
 AREA = "Sharing scans (in game or Sync helper)"  # an option of the form's "Where"
-SETTINGS = ("schema", "beta", "beta_by_user", "update_addon", "automatic", "upload", "site_prices_auto", "tray",
-            "backup_saves", "repo")
+SETTINGS = ("schema", "beta", "beta_by_user", "update_addon", "update_sync", "sync_tried", "automatic", "upload",
+            "site_prices_auto", "tray", "backup_saves", "repo")
 EXCHANGE = ("shared_at", "downloaded_at", "ok_at", "error", "error_at")
 COUNTED = ("uploaded", "pending", "sending", "parked", "failed", "rejected", "receipts", "gists_to_delete")
 

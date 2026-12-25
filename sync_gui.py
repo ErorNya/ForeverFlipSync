@@ -1126,6 +1126,8 @@ class SyncWindow:
         self.helper_text = tk.StringVar(value='Checking for updates…')
         self.helper_running = self.helper_cancel = False
         self.helper_restart = False  # a new Sync is downloaded and runs from the next start
+        self.restart_due = False  # it was not started without a click yet
+        self.sync_auto = tk.BooleanVar(value=config.get('update_sync', False))
         self.next_helper = time.monotonic() + 2  # the window first
         self.helper_failures = self.update_failures = 0
         self.game = self.session = None
@@ -1409,6 +1411,10 @@ class SyncWindow:
         for button in (self.auto_button, self.site_auto_button, self.tray_button):
             checks.add(button)
         checks.add(Switch(checks, 'Copy saved game data daily', self.backup_on, self.backup_changed, f['switch'], s))
+        sync_auto_button = Switch(checks, 'Auto-update Sync', self.sync_auto, self.sync_auto_changed, f['switch'], s)
+        checks.add(sync_auto_button)
+        if not self.replaceable():
+            sync_auto_button.state(['disabled'])
         if not self.portable:
             checks.add(self.autostart_button)
         if not tray.available():
@@ -1977,6 +1983,34 @@ class SyncWindow:
 
     # Forever Flip Sync's own updates
 
+    def replaceable(self):
+        """Whether a release can take this copy's place: a release is the public build, without the site
+        account of the full one, and a run from the sources has no file to replace."""
+        return not edition.FULL and self_update.running_executable() is not None
+
+    def sync_auto_changed(self):
+        self.config['update_sync'] = self.sync_auto.get()
+        self.save_options()
+        self.auto_update_sync()
+
+    def save_options(self):
+        try:
+            self.core.save_json(self.folder/'config.json', self.config)
+        except OSError as error:
+            self.status.set(f'Could not save options: {error}')
+
+    def auto_update_sync(self):
+        """Downloads the release on offer when Sync updates itself. Each version once: one that was taken
+        back, refused or cancelled would otherwise return every six hours, so it waits for Download."""
+        release = self.helper_release
+        if (release and self.sync_auto.get() and self.replaceable() and not self.helper_running
+                and release['version'] != self.config.get('sync_tried')):
+            self.helper_action()
+
+    def sync_was_tried(self, version):
+        self.config['sync_tried'] = version
+        self.save_options()
+
     def check_helper(self):
         """Looks for a newer Sync. Not once one is downloaded: the new file is in place already, so the
         answer would be "up to date" and take Restart away from the build that still runs."""
@@ -1998,6 +2032,8 @@ class SyncWindow:
         release = status.get('release')
         current = addon_update.sync_brand(status.get('current'))
         self.helper_link.pack_forget()
+        if self.sync_auto.get() and status.get('current') == self.config.get('sync_tried'):
+            self.notify_release('sync-installed', status['current'], f'Forever Flip Sync {current} is installed.')
         if not release:
             self.helper_release = None
             self.helper_text.set(f'{current} — up to date')
@@ -2005,14 +2041,16 @@ class SyncWindow:
         self.helper_release = release
         beta = ' (beta)' if release.get('beta') else ''
         named = addon_update.sync_brand(release['version'])
-        self.notify_release('sync', release['version'], f'Forever Flip Sync {named}{beta} is out. '
-                            'Open Sync and click Download in GitHub updates.')
         if status.get('frozen'):
             self.helper_text.set(f'{current} — {named}{beta} available')
             self.helper_link.configure(text='Download')
             self.helper_link.pack(side='left', padx=(self.s(8), 0))
         else:
             self.helper_text.set(f'{current} (sources) — {named}{beta} is out')
+        self.auto_update_sync()
+        if not self.helper_running:
+            self.notify_release('sync', release['version'], f'Forever Flip Sync {named}{beta} is out. '
+                                'Open Sync and click Download in GitHub updates.')
 
     def helper_action(self):
         if self.helper_restart:
@@ -2050,6 +2088,8 @@ class SyncWindow:
                 self.events.put(('helper_error', 'cancelled'))
             except Exception as error:
                 sync_log.caught(error)
+                if isinstance(error, addon_update.UpdateError):  # the file itself, not the connection
+                    self.events.put(('helper_refused', release['version']))
                 self.events.put(('helper_error', self.core.describe(error)))
         threading.Thread(target=work, daemon=True).start()
 
@@ -2066,8 +2106,14 @@ class SyncWindow:
             pass
         self.tray.notify(message)
 
-    def restart_app(self):
-        """Restart: the downloaded build is already in place of this one, so a new start runs it."""
+    def can_restart(self):
+        """Whether a restart without a click interrupts nothing: no work, sign-in or open dialog."""
+        return not (self.closing or self.busy or self.updating or self.login_running or self.site_running
+                    or dialog_open(self.root))
+
+    def restart_app(self, hidden=False):
+        """Restart: the downloaded build is already in place of this one, so a new start runs it, in the
+        tray when `hidden`."""
         exe = self_update.running_executable()
         if exe is None:
             return
@@ -2075,7 +2121,7 @@ class SyncWindow:
             self.status.set('Sync is working: click Restart when it is done')
             self.tone('warn')
             return
-        args = [arg for arg in sys.argv[1:] if arg != '--tray']
+        args = [arg for arg in sys.argv[1:] if arg != '--tray'] + ['--tray'] * hidden
         # The new copy would find this one running and only ask it for its window.
         if getattr(self, 'instance', None):
             self.instance.close()
@@ -2661,21 +2707,27 @@ class SyncWindow:
                     self.update_progress_display()
         elif kind == 'helper_done':
             self.helper_running, self.helper_release = False, None
-            self.helper_restart = True
+            self.helper_restart = self.restart_due = True
+            self.sync_was_tried(value['version'])
             self.helper_text.set(f'{addon_update.sync_brand(value["version"])} downloaded — restart the app to use it')
             self.helper_link.configure(text='Restart')
             self.helper_link.pack(side='left', padx=(self.s(8), 0))
-            self.notify_release('sync-ready', value['version'],
-                                f'Forever Flip Sync {addon_update.sync_brand(value["version"])} is downloaded. '
-                                'Restart Sync to use it.')
+            if not self.sync_auto.get():
+                self.notify_release('sync-ready', value['version'],
+                                    f'Forever Flip Sync {addon_update.sync_brand(value["version"])} is downloaded. '
+                                    'Restart Sync to use it.')
             # The helper download has its own percentage in the update row. Do not leave the
             # transfer strip pegged at 100% after the executable is handed off for restart.
             if not self.busy:
                 self.finish_progress(False)
             self.core.log(f'Forever Flip Sync {addon_update.sync_brand(value["version"])} was downloaded and matches its published SHA-256. '
                           'It runs from the next start; your settings stay as they are.')
+        elif kind == 'helper_refused':
+            self.sync_was_tried(value)
         elif kind == 'helper_error':
             self.helper_running = False
+            if value == 'cancelled' and self.helper_release and not self.closing:
+                self.sync_was_tried(self.helper_release['version'])
             if not self.busy:
                 self.finish_progress(False)
             if self.helper_release:
@@ -2803,6 +2855,10 @@ class SyncWindow:
                     continue
         if log_lines:
             self.flush_log(log_lines)
+        if getattr(self, 'restart_due', False) and self.sync_auto.get() and self.can_restart():
+            self.restart_due = False  # one try: Restart stays beside the version when it fails
+            self.restart_app(hidden=not self.root.winfo_viewable())
+            return
         if not self.updating and not self.closing and self.game and time.monotonic() >= self.next_update:
             self.start_update()
         if not self.closing and time.monotonic() >= self.next_helper:
@@ -2866,6 +2922,16 @@ def cancel_progress_reset(window):
         except tk.TclError:
             pass
         window.progress_reset_job = None
+
+
+def dialog_open(root):
+    """Whether a dialog waits for an answer: one of Sync's own, or one of Windows, which disables the window."""
+    if root.grab_current() is not None:
+        return True
+    if os.name != 'nt':
+        return False
+    import ctypes
+    return not ctypes.windll.user32.IsWindowEnabled(int(root.frame(), 16))
 
 
 def _set_dpi_awareness():

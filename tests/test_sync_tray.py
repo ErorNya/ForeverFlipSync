@@ -3,10 +3,13 @@ layouts that are not repeated for nothing."""
 
 __import__('_setup')  # this repository and the addon's test helpers on the path
 import argparse
+import ctypes
 import itertools
+import os
 import pathlib
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import foreverflip_sync as helper
@@ -168,6 +171,144 @@ class ReleaseNoticeTests(ReadyWindow):
             for given in ({'delta': 120}, {'delta': -240}, {'num': 4}, {'num': 5}):
                 w.wheel(argparse.Namespace(**{**vars(event), **given}))
         self.assertEqual([call.args[0] for call in page.yview_scroll.call_args_list], [-3, 6, -3, 3])
+
+class AutoUpdateTests(ReadyWindow):
+    """Auto-update Sync: a new Sync is downloaded and started without a click."""
+    EXE = pathlib.Path('C:/FF/ForeverFlipSync.exe')
+    RELEASE = {'version': '3.8.1', 'beta': False, 'sha256': 'x', 'size': 1}
+
+    def setUp(self):
+        super().setUp()
+        w = self.window
+        self.notices, self.saved, self.started = [], [], []
+        w.tray.notify = lambda message: self.notices.append(message) or True
+        self.enterContext(patch.object(helper, 'save_json', lambda path, data: self.saved.append(dict(data))))
+        self.enterContext(patch.object(sync_gui.edition, 'FULL', False))
+        self.enterContext(patch.object(sync_gui.self_update, 'running_executable', return_value=self.EXE))
+        self.enterContext(patch.object(sync_gui.subprocess, 'Popen', lambda cmd, **kw: self.started.append(cmd)))
+        self.enterContext(patch.object(sync_gui.sys, 'argv', ['ForeverFlipSync.exe', '--tray', '--paused']))
+        self.destroy = self.enterContext(patch.object(w, 'destroy'))
+        self.update = self.enterContext(patch.object(sync_gui.self_update, 'update',
+                                                     return_value={'version': '3.8.1', 'restart': True}))
+        thread = self.enterContext(patch.object(sync_gui.threading, 'Thread'))
+        thread.side_effect = lambda target, **kw: SimpleNamespace(start=target)  # at once, not beside the window
+        w.sync_auto.set(True)
+
+    def found(self, release=RELEASE, current='3.8.0'):
+        self.window.events.put(('helper', {'release': release, 'current': current, 'frozen': True}))
+        self.pump()
+
+    def test_off_until_the_player_switches_it_on_and_then_kept(self):
+        self.assertFalse(self.make_window({}).sync_auto.get())
+        self.assertTrue(self.make_window({'update_sync': True}).sync_auto.get())
+        self.window.sync_auto_changed()
+        self.assertTrue(self.saved[-1]['update_sync'])
+
+    def test_a_new_sync_is_downloaded_and_started_in_the_tray_without_a_click(self):
+        self.found()
+        self.update.assert_called_once()
+        self.pump()
+        self.assertEqual(self.started, [[str(self.EXE), '--paused', '--tray']])
+        self.destroy.assert_called_once()
+        self.assertEqual(self.notices, [], 'nothing is asked of the player')
+
+    def test_an_open_window_opens_again(self):
+        with patch.object(self.root, 'winfo_viewable', return_value=1):
+            self.found()
+            self.pump()
+        self.assertEqual(self.started, [[str(self.EXE), '--paused']])
+
+    def test_switched_off_it_only_offers_the_download(self):
+        self.window.sync_auto.set(False)
+        self.found()
+        self.pump()
+        self.update.assert_not_called()
+        self.assertEqual(self.window.helper_link.text, 'Download')
+        self.assertIn('click Download', self.notices[0])
+
+    def test_switching_it_on_takes_the_release_already_on_offer(self):
+        self.window.sync_auto.set(False)
+        self.found()
+        self.window.sync_auto.set(True)
+        self.window.sync_auto_changed()
+        self.update.assert_called_once()
+
+    def test_the_restart_waits_for_the_sync_a_sign_in_and_an_open_dialog(self):
+        w = self.window
+        w.set_busy(True)
+        self.found()
+        self.pump()
+        self.assertEqual(self.started, [])
+        w.set_busy(False)
+        for name in ('login_running', 'site_running', 'updating'):
+            setattr(w, name, True)
+            self.pump()
+            self.assertEqual(self.started, [], name)
+            setattr(w, name, False)
+        with patch.object(sync_gui, 'dialog_open', return_value=True):
+            self.pump()
+        self.assertEqual(self.started, [])
+        self.pump()
+        self.assertEqual(len(self.started), 1)
+
+    def test_a_restart_that_fails_is_not_repeated(self):
+        with patch.object(sync_gui.subprocess, 'Popen', side_effect=OSError('denied')) as popen:
+            self.found()
+            for _ in range(3):
+                self.pump()
+        popen.assert_called_once()
+        self.destroy.assert_not_called()
+        self.assertEqual(self.window.helper_link.text, 'Restart')
+
+    def test_a_version_that_was_taken_back_waits_for_a_click(self):
+        self.found()
+        self.assertEqual(self.saved[-1]['sync_tried'], '3.8.1')
+        self.window.helper_restart = self.window.restart_due = False  # the previous build again, after two bad starts
+        self.found()
+        self.update.assert_called_once()
+        self.assertIn('click Download', self.notices[-1])
+        self.found({**self.RELEASE, 'version': '3.8.2'})
+        self.assertEqual(self.update.call_count, 2)
+
+    def test_a_refused_or_cancelled_version_waits_for_a_click_and_a_lost_connection_does_not(self):
+        for error, calls in ((sync_gui.addon_update.UpdateError('did not pass its start check'), 1),
+                             (sync_gui.self_update.Cancelled(), 1), (OSError('offline'), 2)):
+            with self.subTest(error=error):
+                self.window.config.pop('sync_tried', None)
+                self.update.reset_mock()
+                self.update.side_effect = error
+                self.found()
+                self.pump()
+                self.found()
+                self.pump()
+                self.assertEqual(self.update.call_count, calls)
+                self.assertEqual(self.started, [])
+
+    def test_the_new_sync_says_once_that_it_was_installed(self):
+        self.window.config['sync_tried'] = '3.8.1'
+        self.found(None, current='3.8.1')
+        self.found(None, current='3.8.1')
+        self.assertEqual(len(self.notices), 1)
+        self.assertIn('0xAF.1 is installed', self.notices[0])
+
+    def test_the_maintainers_build_and_a_source_run_are_left_alone(self):
+        for full, exe in ((True, self.EXE), (False, None)):
+            with patch.object(sync_gui.edition, 'FULL', full), \
+                    patch.object(sync_gui.self_update, 'running_executable', return_value=exe):
+                self.found()
+                self.pump()
+        self.update.assert_not_called()
+        self.assertEqual(self.started, [])
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows disables the window under its own dialogs')
+    def test_a_windows_dialog_counts_as_open(self):
+        self.assertFalse(sync_gui.dialog_open(self.root))
+        handle = int(self.root.frame(), 16)
+        user32 = ctypes.windll.user32
+        user32.EnableWindow(handle, False)
+        self.addCleanup(user32.EnableWindow, handle, True)
+        self.assertTrue(sync_gui.dialog_open(self.root))
+
 
 class GitHubSignInTests(ReadyWindow):
     def test_a_failed_sign_in_says_why_and_a_cancelled_one_does_not(self):
