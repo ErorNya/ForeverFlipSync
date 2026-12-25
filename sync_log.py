@@ -30,6 +30,10 @@ _CLEAN = (
     (re.compile(r"(?i)([A-Z]:[\\/]+Users[\\/]+|/home/)[^\\/\n'\"]+"), r"\1<user>"),
     (re.compile(r"(Signed in to GitHub as )[\w-]+"), r"\1<login>"),
     (re.compile(r"(enter the code )[\w-]+"), r"\1<code>"),
+    # A scan by its auction house, and by its name in the archive: <realm>_<faction>_<time>_<GitHub login>.
+    (re.compile(r"\b([Ss]can (?:of )?|collides with |still preparing |The latest )[^\n:;,|]*?-(Alliance|Horde|Neutral|Server)\b"), r"\1<realm>-\2"),
+    (re.compile(r"[\w-]+_\d+_[\w-]+(?=\.ffr\.gz)"), "<scan>"),
+    (re.compile(r"(?:(?<= now for )|(?<=\), ))[^,()\n]+(?= \((?:Alliance|Horde|Neutral|Server)\))"), "<realm>"),
 )
 
 _lock = threading.Lock()

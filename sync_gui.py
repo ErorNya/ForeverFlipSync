@@ -1129,6 +1129,8 @@ class SyncWindow:
         self.restart_due = False  # it was not started without a click yet
         self.sync_auto = tk.BooleanVar(value=config.get('update_sync', False))
         self.next_helper = time.monotonic() + 2  # the window first
+        self.next_backup = 0.0
+        self.writing = 0  # files of the player's being written beside the window
         self.helper_failures = self.update_failures = 0
         self.game = self.session = None
         self.busy = self.closing = False
@@ -1207,6 +1209,8 @@ class SyncWindow:
         self.theme_job = root.after(1000, self.watch_theme)
         if getattr(args, 'tray', False):
             self.start_hidden()
+        elif getattr(args, 'minimized', False):
+            root.iconify()
 
     # Building
 
@@ -1474,12 +1478,15 @@ class SyncWindow:
         theme.set_title_bar(self.root, C.dark)
 
     def watch_theme(self):
-        """Once a second: has Windows switched its mode (or the taskbar's)? Nothing is restarted."""
+        """Once a second: has Windows switched its mode (or the taskbar's), or the season changed? Nothing
+        is restarted."""
         self.theme_job = self.root.after(1000, self.watch_theme)
         try:
             name = theme.system_theme()
             if name != C.name and not self.closing:
                 self.apply_theme(name)
+            if self.drawn_season != season.greeting():
+                self.request_layout()
             self.refresh_tray_icon()
         except tk.TclError:
             pass
@@ -1683,8 +1690,9 @@ class SyncWindow:
         w = cw if cw > 1 else self.width
         margin, _ = self.margins(w)
         pw, cut, gap = w - 2 * margin, s(C.cut), s(10)
-        if self.header_width != (w, C.name):
-            self.header_width = (w, C.name)
+        self.drawn_season = season.greeting()
+        if self.header_width != (w, C.name, self.drawn_season):
+            self.header_width = (w, C.name, self.drawn_season)
             self.draw_header(w)
         c.delete('plate')
         y = self.header_bottom
@@ -1714,9 +1722,9 @@ class SyncWindow:
         total = bottom + s(12)
         view = c.winfo_height()
         c.configure(scrollregion=(0, 0, w, max(total, view)))
-        # The grain changes only with the size (and the theme, which builds a new canvas).
-        if self.drawn_size != (w, max(total, view)):
-            self.drawn_size = (w, max(total, view))
+        # The grain changes only with the size and the season (and the theme, which builds a new canvas).
+        if self.drawn_size != (w, max(total, view), self.drawn_season):
+            self.drawn_size = (w, max(total, view), self.drawn_season)
             self.draw_background(w, max(total, view))
         c.tag_raise('plate')
         c.tag_raise('header')
@@ -1804,14 +1812,33 @@ class SyncWindow:
                 self.core.log(f'Saved {target}. It names no account, character or realm; attach it to the report.')
             except OSError as error:
                 self.core.log(f'The file for the report was not saved: {error}')
-        threading.Thread(target=work, daemon=True, name='diagnostics').start()
+        self.write_beside(work, 'diagnostics')
+
+    def write_beside(self, work, name):
+        """Runs `work`, which writes a file of the player's, on a thread of its own. Closing or restarting
+        waits for it, because the file would be cut off."""
+        self.writing += 1
+
+        def run():
+            try:
+                work()
+            finally:
+                self.events.put(('written', None))
+        threading.Thread(target=run, daemon=True, name=name).start()
 
     def backup_changed(self):
         self.config['backup_saves'] = self.backup_on.get()
+        self.next_backup = 0.0
         try:
             self.core.save_json(self.folder/'config.json', self.config)
         except OSError as error:
             self.status.set(f'Could not save options: {error}')
+
+    def backup_saves(self):
+        """The daily copy while automatic sync is paused; otherwise every sync looks for it."""
+        if self.backup_on.get() and not self.auto.get():
+            game, state = self.game, self.state_file()
+            self.write_beside(lambda: self.core.copy_saves(game, state), 'saves')
 
     def slept(self):
         """Whether the PC slept since the last look: the clock moved on and nothing here ran."""
@@ -1904,7 +1931,10 @@ class SyncWindow:
         """The player chose the channel: from now on the installed build no longer chooses it."""
         self.config['beta_by_user'] = True
         self.addon_options_changed()
+        if self.helper_release and self.helper_release.get('beta') and not self.beta.get():
+            self.helper_cancel = True  # it may be downloading
         self.helper_release = None
+        self.next_helper = 0.0  # a check that runs now asked for the other channel: look again after it
         self.check_helper()
 
     def addon_options_changed(self):
@@ -2003,7 +2033,7 @@ class SyncWindow:
         """Downloads the release on offer when Sync updates itself. Each version once: one that was taken
         back, refused or cancelled would otherwise return every six hours, so it waits for Download."""
         release = self.helper_release
-        if (release and self.sync_auto.get() and self.replaceable() and not self.helper_running
+        if (release and not self.closing and self.sync_auto.get() and self.replaceable() and not self.helper_running
                 and release['version'] != self.config.get('sync_tried')):
             self.helper_action()
 
@@ -2030,6 +2060,8 @@ class SyncWindow:
 
     def show_helper(self, status):
         release = status.get('release')
+        if release and release.get('beta') and not self.beta.get():
+            release = None  # the player left the betas while the check ran
         current = addon_update.sync_brand(status.get('current'))
         self.helper_link.pack_forget()
         if self.sync_auto.get() and status.get('current') == self.config.get('sync_tried'):
@@ -2049,8 +2081,12 @@ class SyncWindow:
             self.helper_text.set(f'{current} (sources) — {named}{beta} is out')
         self.auto_update_sync()
         if not self.helper_running:
-            self.notify_release('sync', release['version'], f'Forever Flip Sync {named}{beta} is out. '
-                                'Open Sync and click Download in GitHub updates.')
+            self.notify_sync_out(release)
+
+    def notify_sync_out(self, release):
+        beta = ' (beta)' if release.get('beta') else ''
+        self.notify_release('sync', release['version'], f'Forever Flip Sync {addon_update.sync_brand(release["version"])}{beta} '
+                            'is out. Open Sync and click Download in GitHub updates.')
 
     def helper_action(self):
         if self.helper_restart:
@@ -2108,20 +2144,20 @@ class SyncWindow:
 
     def can_restart(self):
         """Whether a restart without a click interrupts nothing: no work, sign-in or open dialog."""
-        return not (self.closing or self.busy or self.updating or self.login_running or self.site_running
-                    or dialog_open(self.root))
+        return not (self.closing or self.busy or self.updating or self.writing or self.login_running
+                    or self.site_running or dialog_open(self.root))
 
-    def restart_app(self, hidden=False):
-        """Restart: the downloaded build is already in place of this one, so a new start runs it, in the
-        tray when `hidden`."""
+    def restart_app(self, place=None):
+        """Restart: the downloaded build is already in place of this one, so a new start runs it. `place` is
+        the option that keeps the window where it is, --tray or --minimized."""
         exe = self_update.running_executable()
         if exe is None:
             return
-        if self.busy or self.updating:
+        if self.busy or self.updating or self.writing:
             self.status.set('Sync is working: click Restart when it is done')
             self.tone('warn')
             return
-        args = [arg for arg in sys.argv[1:] if arg != '--tray'] + ['--tray'] * hidden
+        args = [arg for arg in sys.argv[1:] if arg not in ('--tray', '--minimized')] + [place] * bool(place)
         # The new copy would find this one running and only ask it for its window.
         if getattr(self, 'instance', None):
             self.instance.close()
@@ -2130,6 +2166,8 @@ class SyncWindow:
             subprocess.Popen([str(exe), *args], env={**os.environ, 'PYINSTALLER_RESET_ENVIRONMENT': '1'},
                              close_fds=True)
         except OSError as error:
+            if getattr(self, 'instance', None):  # this copy goes on, so it is the only one again
+                self.instance = single_instance.Instance()
             self.status.set(f'Could not restart: {error}. Close Sync and start it again.')
             self.tone('error')
             return
@@ -2590,6 +2628,7 @@ class SyncWindow:
                 self.events.put(('prices_done', result))
             except Exception as error:
                 sync_log.caught(error)
+                self.events.put(('prices_wait', self.core.wait_of(error)))
                 self.events.put(('prices_error', str(error)))
         threading.Thread(target=work, daemon=True).start()
 
@@ -2658,6 +2697,10 @@ class SyncWindow:
         if kind == 'game':
             self.set_busy(False)
             self.select_game(value)
+        elif kind == 'written':
+            self.writing -= 1
+        elif kind == 'prices_wait':
+            self.next_prices = max(self.next_prices, time.monotonic() + value)
         elif kind == 'setup':
             self.set_busy(False)
             self.status.set(str(value))
@@ -2693,7 +2736,8 @@ class SyncWindow:
         elif kind == 'helper_check_error':
             self.helper_running = False
             self.helper_failures += 1
-            self.next_helper = time.monotonic() + self.core.update_retry(self.helper_failures)
+            if self.next_helper:  # 0: the player changed the channel meanwhile, so it looks at once
+                self.next_helper = time.monotonic() + self.core.update_retry(self.helper_failures)
             if not self.helper_release:  # one found earlier stays on offer
                 self.helper_text.set('Could not check for updates')
             self.core.log(f'Forever Flip Sync update: {value}.')
@@ -2734,8 +2778,11 @@ class SyncWindow:
                 self.helper_link.configure(text='Download')
                 self.helper_text.set(f'{addon_update.sync_brand(self.helper_release["version"])} available'
                                      + (' (download cancelled)' if value == 'cancelled' else ' (download failed)'))
-            else:
-                self.helper_text.set('Could not check for updates')
+                if value != 'cancelled' and not self.closing:
+                    self.notify_sync_out(self.helper_release)  # an automatic download began without a word
+            else:  # the player changed the channel while it ran: the next check is due now
+                self.helper_link.pack_forget()
+                self.helper_text.set('Checking for updates…')
             if value != 'cancelled':
                 self.core.log(f'Forever Flip Sync update: {value}.')
         elif kind == 'account':
@@ -2857,7 +2904,7 @@ class SyncWindow:
             self.flush_log(log_lines)
         if getattr(self, 'restart_due', False) and self.sync_auto.get() and self.can_restart():
             self.restart_due = False  # one try: Restart stays beside the version when it fails
-            self.restart_app(hidden=not self.root.winfo_viewable())
+            self.restart_app({'withdrawn': '--tray', 'iconic': '--minimized'}.get(self.root.state()))
             return
         if not self.updating and not self.closing and self.game and time.monotonic() >= self.next_update:
             self.start_update()
@@ -2880,7 +2927,10 @@ class SyncWindow:
                     self.start_sync()
             except OSError as error:
                 self.status.set(str(error))
-        if self.closing and not (self.busy or self.updating or self.helper_running):
+        if not self.closing and not self.busy and self.game and time.monotonic() >= self.next_backup:
+            self.next_backup = time.monotonic() + 600
+            self.backup_saves()
+        if self.closing and not (self.busy or self.updating or self.helper_running or self.writing):
             self.destroy()
             return
         # A worker's answer is shown within 30 ms while something runs; idle, four looks a second do.
@@ -2898,7 +2948,7 @@ class SyncWindow:
                 self.core.log('The window is closed: syncing goes on in the tray (right-click its icon to quit).')
                 return
             self.core.log('The tray icon could not be shown, so the helper closes.')
-        if self.busy or self.updating or self.helper_running:
+        if self.busy or self.updating or self.helper_running or self.writing:
             self.closing = True
             self.auto.set(False)
             self.status.set('Finishing the current operation before closing…')
@@ -2983,6 +3033,6 @@ def launch(args, config, folder, core):
         root.mainloop()
         self_update.cleanup(exe)  # closed by the player, not by a fault
     finally:
-        instance.close()
+        window.instance.close()  # a new one after a restart that failed
         core.LOG_SINK = None
     return 0

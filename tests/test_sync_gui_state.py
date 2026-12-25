@@ -76,7 +76,7 @@ class GuiStateTests(unittest.TestCase):
         session = SimpleNamespace(upload=False, due=lambda: False)
         window = SimpleNamespace(events=events, account=None, refresh_share_state=Mock(),
                                  updating=False, closing=False, game=pathlib.Path('game'),
-                                 next_update=float('inf'), next_helper=float('inf'), next_check=0, busy=False,
+                                 next_update=float('inf'), next_helper=float('inf'), next_backup=float('inf'), next_check=0, busy=False,
                                  auto=Mock(get=Mock(return_value=True)),
                                  share=Mock(get=Mock(return_value=True)), session=session,
                                  start_sync=Mock(), root=Mock(), poll=Mock(),
@@ -86,7 +86,7 @@ class GuiStateTests(unittest.TestCase):
 
     def test_due_site_prices_download_on_their_own_and_wait_after_a_try(self):
         window = SimpleNamespace(events=queue.Queue(), updating=False, closing=False, game=pathlib.Path('game'),
-                                 next_update=float('inf'), next_helper=float('inf'), next_check=0, busy=False,
+                                 next_update=float('inf'), next_helper=float('inf'), next_backup=float('inf'), next_check=0, busy=False,
                                  auto=Mock(get=Mock(return_value=False)), next_prices=0.0,
                                  site_prices_due=Mock(return_value=True), download_site_prices=Mock(),
                                  root=Mock(), poll=Mock())
@@ -119,7 +119,7 @@ class GuiStateTests(unittest.TestCase):
 
     def test_public_poll_starts_the_free_price_download(self):
         window = SimpleNamespace(events=queue.Queue(), updating=False, closing=False, game=pathlib.Path('game'),
-                                 next_update=float('inf'), next_helper=float('inf'), next_check=float('inf'), busy=False,
+                                 next_update=float('inf'), next_helper=float('inf'), next_backup=float('inf'), next_check=float('inf'), busy=False,
                                  auto=Mock(get=Mock(return_value=True)), next_prices=0.0,
                                  site_prices_due=Mock(return_value=True), download_free_prices=Mock(),
                                  download_site_prices=Mock(), root=Mock(), poll=Mock())
@@ -129,6 +129,13 @@ class GuiStateTests(unittest.TestCase):
         window.download_free_prices.assert_called_once_with()
         window.download_site_prices.assert_not_called()
         self.assertEqual(window.next_prices, 1600)
+
+    def test_the_next_price_download_waits_as_long_as_the_site_asked(self):
+        window = SimpleNamespace(next_prices=1600)
+        with patch.object(sync_gui.time, 'monotonic', return_value=1000):
+            for asked, expected in ((0, 1600), (3000, 4000)):
+                sync_gui.SyncWindow._handle_poll_event(window, 'prices_wait', asked)
+                self.assertEqual(window.next_prices, expected)
 
     def test_title_icon_uses_photos_without_ico_overriding_them(self):
         root, images = Mock(), Mock()

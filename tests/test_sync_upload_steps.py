@@ -58,6 +58,20 @@ class UploadStepTests(unittest.TestCase):
         self.assertEqual(self.state['pending'], [{'issue': 77, 'gist': 'g1', 'scan': self.ident(0)}])
         self.assertNotIn('sending', self.state)
 
+    def test_another_account_uploads_the_scan_itself(self):
+        self.scans = self.scans[:1]
+        self.hub.create_gist.side_effect = [{'id': 'of-A', 'owner': {'login': 'A'}}, {'id': 'of-B', 'owner': {'login': 'B'}}]
+        self.hub.create_issue.side_effect = [http_error(502), http_error(502), {'number': 7}]
+        self.hub.login.return_value = 'A'
+        for _ in range(2):
+            with self.assertRaises(urllib.error.HTTPError):
+                self.upload()
+        self.assertEqual(self.hub.create_gist.call_count, 1, 'the same account goes on with its gist')
+        self.hub.login.return_value = 'B'
+        self.upload()
+        self.assertEqual(self.state['pending'], [{'issue': 7, 'gist': 'of-B', 'scan': self.ident(0)}])
+        self.assertEqual(self.state['gists_to_delete'], ['of-A'])
+
     def test_the_gist_is_written_down_before_the_issue_is_asked_for(self):
         self.scans = self.scans[:1]
         saved = self.upload()

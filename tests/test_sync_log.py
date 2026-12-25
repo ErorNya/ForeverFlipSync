@@ -6,8 +6,10 @@ import sys
 import tempfile
 import threading
 import unittest
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
+import aggregate
 import foreverflip_sync as helper
 import sync_log
 
@@ -41,6 +43,29 @@ class SyncLogTests(unittest.TestCase):
             self.assertNotIn(private, text)
         self.assertIn('SavedVariables', text)
         self.assertIn('denied', text)
+
+    def test_realms_and_the_login_stay_out_of_what_sync_says_about_scans(self):
+        name = aggregate.archive_name(SimpleNamespace(realm="Kel'Thuzad", faction='Horde', at=1766600000), 'Some-Login')
+        ident = "Kel'Thuzad-Horde@1766600000"
+        hub = Mock()
+        hub.issue.return_value = {'state': 'closed'}
+        hub.last_comment.side_effect = [
+            f'Archived unchanged as `{name}` in [raw-2026-12-25](https://github.com/o/r/releases/tag/raw-2026-12-25): 5 auctions.',
+            'The scan was refused: the auction house name collides with ' + repr("Kel'Thuzad-Alliance") + '.']
+        with patch.object(helper, 'LOG_SINK', lambda line: None):
+            helper.follow_uploads(hub, {'pending': [{'issue': n, 'scan': ident} for n in (1, 2)]})
+            helper.park({}, ident, '25.12 12:00', 'too large')
+            for line in ("Shared the scan of Kel'Thuzad-Horde from 25.12 12:00: 5 auctions, 1 KB (issue #1).",
+                         "Not sharing the scan of Kel'Thuzad-Horde from 25.12 12:00: the scan is too old.",
+                         "Site: no prices are published now for Kel'Thuzad (Horde), Defias Pillager (Alliance).",
+                         "Site prices: The latest Kel'Thuzad-Horde prices are over seven days old."):
+                helper.log(line)
+        text = self.text()
+        for private in ('Kel', 'Thuzad', 'Defias', 'Pillager', 'Some-Login'):
+            self.assertNotIn(private, text)
+        for kept in ('Archived unchanged', 'raw-2026-12-25', 'The scan was refused: the auction house name collides',
+                     'too large', '5 auctions, 1 KB', 'too old', '<realm> (Horde), <realm> (Alliance)', 'seven days old'):
+            self.assertIn(kept, text)
 
     def test_the_file_stays_small(self):
         for _ in range(3000):

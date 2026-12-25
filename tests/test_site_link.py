@@ -382,6 +382,11 @@ class Exchange(unittest.TestCase):
             after = helper.community_report(helper.load_json(state_file, {}))
             self.assertIn("no response", after["website"])
             self.assertEqual(after["markets"], report["markets"])
+            call.side_effect = busy = site_link.Busy("the site is busy; try again in 50 minutes")
+            busy.retry_after = 3000
+            with self.assertRaises(site_link.LinkError) as caught:
+                session.download_free_prices()
+            self.assertEqual(helper.wait_of(caught.exception), 3000)
 
     def test_public_download_rechecks_market_and_timestamp_including_cached_packs(self):
         home, neutral = "EU Normal-Alliance", "EU Normal-Neutral"

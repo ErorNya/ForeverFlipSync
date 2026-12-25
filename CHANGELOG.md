@@ -8,17 +8,18 @@
   the name says Happy Winter Veil, then Happy New Year from 1 January. While Sync works, a snowflake turns in place of the
   ring. The tray icon stays the same, because it shows how the sync is going.
 - **Sync can update itself.** Switch on **Auto-update Sync** in the settings, and a new version is downloaded, checked and started without
-  a click. Sync waits for a running sync, a sign-in or an open dialog, and comes back in the tray if it was there. Windows tells you
-  once that the new version is installed. A version that did not run well on your PC is not installed again by itself. The switch is off by default.
+  a click. Sync waits for a running sync, a sign-in or an open dialog, and comes back in the tray or the taskbar if it was there. Windows tells you
+  once that the new version is installed, or that it is out when the download fails. A version that did not run well on your PC is not installed again by itself. The switch is off by default.
 - **Sync keeps a small log file.** `logs/sync.log` in its settings folder (`%APPDATA%\ForeverFlipSync`) holds the last
   lines of the window and the details of a crash, so a problem from last night can still be read. It stays on your PC and
-  leaves out your Windows user name, game account, characters, GitHub login and tokens.
+  leaves out your Windows user name, game account, realms, characters, GitHub login and tokens.
 - **A new Sync is tried before it replaces yours.** After the download it starts once in the background and checks itself.
   If it cannot run on your PC, the version you have stays.
 - **A new Sync that keeps breaking off is taken back.** If it ends within a minute twice in a row, the third start brings
   the previous version back.
 - **Copy saved game data daily** is a switch in the settings, off by default. Sync then keeps the last five copies of
-  `ForeverFlip.lua`, which holds your price history and journal. The last copy from before a sudden loss is kept as well.
+  `ForeverFlip.lua`, which holds your price history and journal. The last copy from before a sudden loss is kept as well,
+  with the one after it.
 - **Report a problem** opens the bug form with your version filled in, and can write one zip with the log, the settings and
   Sync's own check. The zip stays on your PC until you attach it, and leaves out names and tokens.
 

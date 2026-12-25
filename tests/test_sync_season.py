@@ -56,6 +56,24 @@ class SeasonWindow(unittest.TestCase):
         self.assertIn('HAPPY', text)
         self.assertNotIn('PRICES', text)
 
+    def test_an_open_window_follows_the_season(self):
+        w = self.window()
+        with patch.object(w, 'draw_background') as background, patch.object(w, 'draw_header') as header, \
+                patch.object(self.root, 'after'):
+            for words in ('Happy New Year', None):
+                with self.subTest(words=words), patch.object(season, 'greeting', return_value=words):
+                    w.layout()
+                    background.reset_mock()
+                    header.reset_mock()
+                    w.watch_theme()
+                    self.assertIsNone(w.layout_job, 'the same season draws nothing again')
+                with patch.object(season, 'greeting', return_value='Happy Winter Veil'):
+                    w.watch_theme()
+                    self.assertIsNotNone(w.layout_job)
+                    w.layout_now()
+                background.assert_called_once()
+                header.assert_called_once()
+
     def test_only_the_coin_and_the_background_change(self):
         for name in theme.NAMES:
             sync_gui.C.use(name)

@@ -129,9 +129,20 @@ class DownloadTests(unittest.TestCase):
 
     def test_a_download_that_does_not_match_is_refused_and_leaves_nothing(self):
         with self.assertRaisesRegex(addon_update.UpdateError, 'SHA-256'):
-            self_update.update(self.new, self.exe, 'test', opener=self.opener(b'tampered'))
+            self_update.update(self.new, self.exe, 'test', opener=self.opener(NEW[::-1]))
         self.assertEqual(self.exe.read_bytes(), OLD)
         self.assertEqual(self.leftovers(), ['ForeverFlipSync.exe'])
+
+    def test_a_download_that_broke_off_is_a_lost_connection_and_not_a_refused_version(self):
+        with self.assertRaisesRegex(ConnectionError, 'broke off'):
+            self_update.update(self.new, self.exe, 'test', opener=self.opener(NEW[:-1]))
+        self.assertEqual(self.exe.read_bytes(), OLD)
+        self.assertEqual(self.leftovers(), ['ForeverFlipSync.exe'])
+
+    def test_an_old_build_still_running_is_not_the_fault_of_the_new_one(self):
+        with patch.object(pathlib.Path, 'unlink', side_effect=PermissionError(13, 'in use')), \
+                self.assertRaisesRegex(OSError, 'still in use'):
+            self_update.install(self.exe, self.folder / 'new')
 
     def test_without_a_published_sha256_nothing_is_downloaded(self):
         unsigned = addon_update.candidates([release('2.3.0', NEW, digest=False)], False,

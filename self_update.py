@@ -122,6 +122,8 @@ def download(release: dict, target: pathlib.Path, agent: str, opener=urllib.requ
                 out.write(block)
                 if progress:
                     progress(size, release.get("size") or 0)
+        if size < release.get("size", 0):  # the server closed early, and urllib says nothing: worth another try
+            raise ConnectionError("the download broke off")
         if h.hexdigest() != want:
             raise addon_update.UpdateError("the download does not match the SHA-256 GitHub published for it")
         os.replace(part, target)
@@ -160,8 +162,8 @@ def install(exe: pathlib.Path, new: pathlib.Path) -> pathlib.Path:
         old.unlink()
     except FileNotFoundError:
         pass
-    except OSError as exc:  # a previous build still running from it
-        raise addon_update.UpdateError(f"the previous update is still in use ({old.name}); restart first") from exc
+    except OSError as exc:  # a previous build still running from it; the new file itself is fine
+        raise OSError(f"the previous update is still in use ({old.name}); restart first") from exc
     exe.rename(old)
     try:
         new.rename(exe)

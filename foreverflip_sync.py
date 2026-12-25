@@ -46,6 +46,7 @@ import pathlib
 import re
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -250,6 +251,9 @@ class GitHub:
             raise
         return json.loads(body) if body else None
 
+    def login(self) -> str:
+        return self.request("GET", "/user")["login"]
+
     def create_gist(self, description: str, files: dict[str, str]) -> dict:
         return self.request("POST", "/gists", {"description": description, "public": False,
                                                "files": {n: {"content": c} for n, c in files.items()}})
@@ -436,10 +440,15 @@ def send(hub: GitHub, state: dict, scan, ident: str, when: str, client: str, pac
     step, issue = sending.get(ident), None
     if step:
         issue = hub.find_issue(title, step["gist"])
-    else:
+        if issue is None and step.get("owner") and step["owner"] != hub.login():
+            # The player signed in with another account since. The data repository refuses an issue whose
+            # gist belongs to somebody else, so this account uploads the scan again.
+            state.setdefault("gists_to_delete", []).append(sending.pop(ident)["gist"])
+            step = None
+    if not step:
         gist = hub.create_gist(f"Forever Flip scan of {scan.scope}, {when}", parts)
         step = sending[ident] = {"gist": gist["id"], "sha256": hashlib.sha256(packed).hexdigest(),
-                                 "at": int(time.time())}
+                                 "at": int(time.time()), "owner": (gist.get("owner") or {}).get("login")}
         checkpoint()
     try:
         number = (issue or hub.create_issue(title, issue_body(scan, step["sha256"], step["gist"], client)))["number"]
@@ -1121,6 +1130,28 @@ def house_name(scope: str) -> str:
     return f"{realm} ({side})" if realm else scope
 
 
+def price_failure(text: str, exc: BaseException) -> site_link.LinkError:
+    """A failed price download in words, with the wait the site asked for."""
+    failure = site_link.LinkError(text)
+    failure.retry_after = wait_of(exc)
+    return failure
+
+
+_copying = threading.Lock()  # a sync and the window's own timer may both ask for a copy
+
+
+def copy_saves(game: pathlib.Path, state_path: pathlib.Path) -> None:
+    """A dated copy of the saved game data, when one is due (saves_backup)."""
+    try:
+        with _copying:
+            made = saves_backup.keep(saved_variable_files(game), state_path.parent / "saves-backup" / state_path.stem)
+    except (OSError, ValueError) as exc:
+        log(f"The saved game data was not copied: {describe(exc)}.")
+    else:
+        if made:
+            log(f"Copied the saved game data to {made}.")
+
+
 class SyncSession:
     def __init__(self, game, repo, state, state_path, token, upload, config=None, *, download_only=False):
         self.game, self.repo, self.state = game, repo, state
@@ -1166,7 +1197,7 @@ class SyncSession:
                                       progress=progress)
             return _price_result(self.state.setdefault("site", {}), done["houses"], done["at"], done["installed"], first)
         except (site_link.LinkError, HTTPException, OSError, ValueError) as exc:
-            raise site_link.LinkError(self.site_failure(folder, exc)) from exc
+            raise price_failure(self.site_failure(folder, exc), exc) from exc
         finally:
             save_json(self.state_path, self.state)
 
@@ -1184,7 +1215,7 @@ class SyncSession:
             return _price_result(link, done["houses"], max(report["price_times"].values()), installed, first)
         except (site_link.LinkError, HTTPException, OSError, ValueError) as exc:
             link.update(error=str(exc), error_at=int(time.time()))
-            raise site_link.LinkError(f"Prices not downloaded: {exc}") from exc
+            raise price_failure(f"Prices not downloaded: {exc}", exc) from exc
         finally:
             save_json(self.state_path, self.state)
 
@@ -1279,20 +1310,8 @@ class SyncSession:
             return count
         finally:
             save_json(self.state_path, self.state)
-            self.backup_saves()
-
-    def backup_saves(self):
-        """A dated copy of the saved game data, when the player switched it on."""
-        if not self.config.get("backup_saves"):
-            return
-        try:
-            made = saves_backup.keep(saved_variable_files(self.game), self.state_path.parent / "saves-backup" /
-                                     self.state_path.stem)
-        except (OSError, ValueError) as exc:
-            log(f"The saved game data was not copied: {describe(exc)}.")
-        else:
-            if made:
-                log(f"Copied the saved game data to {made}.")
+            if self.config.get("backup_saves"):
+                copy_saves(self.game, self.state_path)
 
     def woke(self):
         """The PC slept: what failed before, or was due meanwhile, is asked for at once."""
@@ -1341,6 +1360,8 @@ def arguments(argv=None):
     parser.add_argument("--paused", action="store_true", help="open the window with automatic sync paused")
     parser.add_argument("--tray", action="store_true",
                         help="start hidden in the tray (how the system starts it at sign-in)")
+    parser.add_argument("--minimized", action="store_true",
+                        help="start with the window minimised (how an update restarts a minimised Sync)")
     parser.add_argument("--update-addon", action="store_true", help="install a newer Forever Flip release, then exit")
     parser.add_argument("--beta", action="store_true", help="be a beta tester: include pre-releases (remembered)")
     parser.add_argument("--no-beta", action="store_true", help="stop getting pre-releases (remembered)")

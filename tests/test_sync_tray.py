@@ -10,7 +10,7 @@ import pathlib
 import tempfile
 import unittest
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import foreverflip_sync as helper
 import profiles
@@ -66,6 +66,7 @@ class ReadyWindow(WindowCase):
 class ReleaseNoticeTests(ReadyWindow):
     def setUp(self):
         super().setUp()
+        self.window.beta.set(True)
         self.notices = []
         self.window.tray.notify = lambda message: self.notices.append(message) or True
         self.enterContext(patch.object(helper, 'save_json', lambda path, data: None))
@@ -212,11 +213,21 @@ class AutoUpdateTests(ReadyWindow):
         self.destroy.assert_called_once()
         self.assertEqual(self.notices, [], 'nothing is asked of the player')
 
-    def test_an_open_window_opens_again(self):
-        with patch.object(self.root, 'winfo_viewable', return_value=1):
-            self.found()
-            self.pump()
-        self.assertEqual(self.started, [[str(self.EXE), '--paused']])
+    def test_an_open_window_opens_again_and_a_minimised_one_stays_in_the_taskbar(self):
+        for state, options in (('normal', []), ('iconic', ['--minimized'])):
+            with self.subTest(state=state), patch.object(self.root, 'state', return_value=state):
+                self.window.config.pop('sync_tried', None)
+                self.window.helper_restart = self.window.restart_due = False
+                self.found()
+                self.pump()
+                self.assertEqual(self.started[-1], [str(self.EXE), '--paused', *options])
+
+    def test_a_minimised_sync_starts_minimised(self):
+        args = helper.arguments(['--gui', '--paused', '--minimized'])
+        with patch.object(self.root, 'iconify') as iconify, patch.object(sync_gui.SyncWindow, 'discover'), \
+                patch.object(sync_gui.SyncWindow, 'check_account'):
+            sync_gui.SyncWindow(self.root, args, {}, pathlib.Path(self.tmp.name), helper)
+        iconify.assert_called_once()
 
     def test_switched_off_it_only_offers_the_download(self):
         self.window.sync_auto.set(False)
@@ -250,6 +261,79 @@ class AutoUpdateTests(ReadyWindow):
         self.assertEqual(self.started, [])
         self.pump()
         self.assertEqual(len(self.started), 1)
+
+    def test_a_report_being_saved_is_finished_before_the_restart(self):
+        w, waiting = self.window, []
+        sync_gui.threading.Thread.side_effect = lambda target, name='', **kw: SimpleNamespace(
+            start=(lambda: waiting.append(target)) if name == 'diagnostics' else target)
+        with patch.object(sync_gui.filedialog, 'asksaveasfilename', return_value=str(w.folder / 'report.zip')), \
+                patch.object(helper, 'runtime_check', return_value={}):
+            w.save_diagnostics()
+            self.found()
+            self.pump()
+            self.assertEqual(self.started, [])
+            waiting.pop()()
+        self.pump()
+        self.assertTrue((w.folder / 'report.zip').is_file())
+        self.assertEqual(len(self.started), 1)
+
+    def test_betas_switched_off_during_a_check_are_not_installed(self):
+        w = self.window
+        w.beta.set(True)
+        w.helper_running = True  # the check asked for betas
+        w.beta.set(False)
+        w.beta_changed()
+        self.assertEqual(w.next_helper, 0, 'it looks again once this check ends')
+        with patch.object(w, 'check_helper') as check:
+            self.found({**self.RELEASE, 'version': '3.9.0-beta.1', 'beta': True})
+        check.assert_called_once()
+        self.update.assert_not_called()
+        self.assertIsNone(w.helper_release)
+        self.assertEqual(self.notices, [])
+
+    def test_betas_switched_off_during_a_download_stop_it(self):
+        w = self.window
+        w.beta.set(True)
+
+        def download(*_args, cancelled, **_kw):
+            self.assertFalse(cancelled())
+            w.beta.set(False)
+            w.beta_changed()
+            self.assertTrue(cancelled())
+            raise sync_gui.self_update.Cancelled()
+        self.update.side_effect = download
+        with patch.object(helper, 'check_helper', return_value={'release': None, 'current': '3.8.0', 'frozen': True}):
+            self.found({**self.RELEASE, 'version': '3.9.0-beta.1', 'beta': True})
+            self.pump()
+            self.pump()
+        self.update.assert_called_once()
+        self.assertNotIn('sync_tried', w.config, 'the player may come back to the betas')
+        self.assertIn('up to date', w.helper_text.get())
+        self.assertEqual(self.started, [])
+
+    def test_a_check_that_ends_while_sync_closes_downloads_nothing(self):
+        self.window.closing = True
+        self.found()
+        self.update.assert_not_called()
+        self.destroy.assert_called()
+
+    def test_a_failed_automatic_download_tells_once_that_a_new_sync_is_out(self):
+        self.update.side_effect = PermissionError(13, 'Permission denied')
+        for _ in range(3):
+            self.found()
+            self.pump()
+        self.assertEqual(self.update.call_count, 3)
+        self.assertEqual(len(self.notices), 1)
+        self.assertIn('click Download', self.notices[0])
+
+    def test_a_restart_that_fails_keeps_sync_the_only_copy(self):
+        first = Mock()
+        self.window.instance = first
+        with patch.object(sync_gui.subprocess, 'Popen', side_effect=OSError('denied')), \
+                patch.object(sync_gui.single_instance, 'Instance') as again:
+            self.window.restart_app()
+        first.close.assert_called_once()
+        self.assertIs(self.window.instance, again.return_value)
 
     def test_a_restart_that_fails_is_not_repeated(self):
         with patch.object(sync_gui.subprocess, 'Popen', side_effect=OSError('denied')) as popen:

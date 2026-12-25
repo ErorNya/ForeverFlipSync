@@ -12,7 +12,7 @@ import zipfile
 KEEP = 5
 EVERY = 20 * 3600  # once a day, also for someone who plays a little earlier than yesterday
 STILL = 30
-LOSS = .5  # a save under half of the one before it lost data: the copy from before stays
+LOSS = .5  # a save under half of the one before it lost data: the copies around the loss stay
 
 
 def _copies(folder: pathlib.Path) -> list[tuple[pathlib.Path, int, int]]:
@@ -49,8 +49,11 @@ def keep(files: list[pathlib.Path], folder: pathlib.Path, now: float | None = No
     finally:
         part.unlink(missing_ok=True)
     copies = _copies(folder)
-    before_loss = [a for a, b in zip(copies, copies[1:]) if b[2] < a[2] * LOSS]
-    for copy in copies[:-KEEP]:
-        if copy not in before_loss[-1:]:
+    # The small copy after the loss stays too. Beside a later one the old copy did not look like a loss any
+    # more once the save had grown past half its size again, and it was deleted.
+    losses = [pair for pair in zip(copies, copies[1:]) if pair[1][2] < pair[0][2] * LOSS]
+    kept = [*copies[-KEEP:], *(losses[-1] if losses else ())]
+    for copy in copies:
+        if copy not in kept:
             copy[0].unlink(missing_ok=True)
     return target

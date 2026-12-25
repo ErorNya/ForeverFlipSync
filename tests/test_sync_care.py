@@ -8,6 +8,7 @@ import tempfile
 import time
 import unittest
 import zipfile
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import diagnostics
@@ -93,7 +94,15 @@ class SavesBackupTests(Folder):
             with zipfile.ZipFile(path) as archive:
                 sizes.append(sum(i.file_size for i in archive.infolist()))
         self.assertIn(100_002, sizes)
-        self.assertLessEqual(len(sizes), saves_backup.KEEP + 1)
+        self.assertLessEqual(len(sizes), saves_backup.KEEP + 2)
+
+    def test_a_save_that_grows_again_does_not_hide_the_loss(self):
+        now, day = 1_800_000_000, 86400
+        for n, size in enumerate([1000, 1000, 50, *range(600, 1000, 10)]):
+            self.save(size, now + n * day - 60)
+            self.back(now + n * day)
+        sizes = [size for _, _, size in saves_backup._copies(self.out)]
+        self.assertEqual(sizes, [1000, 50, 950, 960, 970, 980, 990])
 
     def test_the_session_makes_copies_only_when_the_player_asked(self):
         for wanted in (False, True):
@@ -187,6 +196,27 @@ class WindowTests(Folder):
                 if thread.name == 'diagnostics':
                     thread.join(20)
         self.assertTrue(zipfile.is_zipfile(target))
+
+    def test_the_copies_are_made_while_automatic_sync_is_paused(self):
+        import sync_gui
+        w = self.window
+        w.set_busy(False)
+        w.game, w.next_update, w.next_helper = self.folder, float('inf'), float('inf')
+        with patch.object(sync_gui.threading, 'Thread') as thread, patch.object(helper, 'copy_saves') as made, \
+                patch.object(self.root, 'after'):
+            thread.side_effect = lambda target, **kw: SimpleNamespace(start=target)
+            w.poll()
+            made.assert_not_called()
+            w.backup_on.set(True)
+            w.backup_changed()
+            w.poll()
+            w.poll()
+            made.assert_called_once_with(self.folder, w.state_file())
+            w.auto.set(True)
+            w.next_backup, w.next_check = 0, float('inf')
+            w.poll()
+            made.assert_called_once()  # every sync looks for it then
+            self.assertEqual(w.writing, 0)
 
     def test_the_copies_of_game_data_are_off_until_switched_on(self):
         self.assertFalse(self.window.backup_on.get())
