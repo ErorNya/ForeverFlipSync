@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased
+## [3.8.0](https://github.com/ErorNya/ForeverFlip/releases/tag/v3.8.0) - 2026-12-25
+
+**Forever Flip 0x38 + Sync 0xAF**, the Christmas update
+
+- **Check the download before running Sync.** The 0xAF executable is unsigned. Compare its
+  SHA-256 with the digest beside `ForeverFlipSync.exe` on the release page.
 
 ### Added
 

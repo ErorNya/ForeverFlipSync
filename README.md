@@ -2,17 +2,17 @@
 
 [GNU GPL version 3 only](LICENSE) · [Earlier MIT and third-party terms](THIRD_PARTY_NOTICES.md)
 
-## Forever Flip 0x37 + Sync 0xAE
+## Forever Flip 0x38 + Sync 0xAF
 
-The [addon](https://github.com/ErorNya/ForeverFlip) and its Windows helper share version `3.7.0`.
+The [addon](https://github.com/ErorNya/ForeverFlip) and its Windows helper share version `3.8.0`.
 The public download gets **up to seven days of site prices** without an
 account. Only GitHub scan sharing needs a sign-in. There is no site sign-in, private journal or
 listing upload, plan download or 30-day site feed in the public app.
 
-The stable release is [Forever Flip 0x37 + Sync 0xAE](https://github.com/ErorNya/ForeverFlip/releases/tag/v3.7.0).
-The addon repository keeps the [release verification record](https://github.com/ErorNya/ForeverFlip/blob/main/docs/release-3.7.0.md).
+The stable release is [Forever Flip 0x38 + Sync 0xAF](https://github.com/ErorNya/ForeverFlip/releases/tag/v3.8.0).
+The addon repository keeps the [release verification record](https://github.com/ErorNya/ForeverFlip/blob/main/docs/release-3.8.0.md).
 
-**Sync 0xAE for 3.7.0 is unsigned.** Windows cannot verify the publisher. Download it from
+**Sync 0xAF for 3.8.0 is unsigned.** Windows cannot verify the publisher. Download it from
 the [addon releases](https://github.com/ErorNya/ForeverFlip/releases). Before starting Sync,
 run `Get-FileHash .\ForeverFlipSync.exe -Algorithm SHA256` in PowerShell and compare the
 result with the SHA-256 beside the EXE on GitHub.
@@ -20,7 +20,7 @@ result with the SHA-256 beside the EXE on GitHub.
 1. Exit WoW and quit Sync from the tray. Back up your addon, SavedVariables and Sync profile.
 2. Update `ForeverFlipSync.exe` first. Use the same [release](https://github.com/ErorNya/ForeverFlip/releases)
    for both files. Leave **Beta versions** off for stable updates.
-3. Check **Game** and install the addon. Start WoW again and check `/ff diag` for `3.7.0`.
+3. Check **Game** and install the addon. Start WoW again and check `/ff diag` for `3.8.0`.
 4. Log in with your character and use `/reload`. In Sync, click **Auction prices → Get 7 day
    prices [Beta]**. Restart WoW when Sync first creates `ForeverFlip_Official`. Use `/reload`
    for later price updates. The Beta label applies to the price button.
