@@ -59,17 +59,18 @@ class SeasonWindow(unittest.TestCase):
     def test_an_open_window_follows_the_season(self):
         w = self.window()
         with patch.object(w, 'draw_background') as background, patch.object(w, 'draw_header') as header, \
-                patch.object(self.root, 'after'):
+                patch.object(self.root, 'after'), patch.object(w, 'request_layout') as asked:
             for words in ('Happy New Year', None):
                 with self.subTest(words=words), patch.object(season, 'greeting', return_value=words):
                     w.layout()
                     background.reset_mock()
                     header.reset_mock()
+                    asked.reset_mock()  # on Linux a size event asks for a layout while this one is drawn
                     w.watch_theme()
-                    self.assertIsNone(w.layout_job, 'the same season draws nothing again')
+                    asked.assert_not_called()
                 with patch.object(season, 'greeting', return_value='Happy Winter Veil'):
                     w.watch_theme()
-                    self.assertIsNotNone(w.layout_job)
+                    asked.assert_called_once()
                     w.layout_now()
                 background.assert_called_once()
                 header.assert_called_once()
