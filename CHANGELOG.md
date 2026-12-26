@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **A linked Sync asks the site for sales a day and the hours watched,** because Forever Flip 0x39 works out the Sale chance of the whole lot
+  itself. Forever Flip 0x38 still gets the prices in the format it reads. Nothing changes without a linked account.
+
 ## [3.8.0](https://github.com/ErorNya/ForeverFlip/releases/tag/v3.8.0) - 2026-12-25
 
 **Forever Flip 0x38 + Sync 0xAF**, the Christmas update
