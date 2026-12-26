@@ -632,7 +632,8 @@ PUBLIC_DAYS = 7
 HISTORY_HOURS = 24
 PRICE_DAY = re.compile(r"[0-9a-z]{1,2}(?:\.[0-9a-z]{1,10}){4}")
 PRICE_HOUR = re.compile(r"[0-9a-z]{1,2}\.[0-9a-z]{1,10}")
-PRICE_FORECAST = re.compile(r"fc\.([0-9a-z]{1,9})\.([0-9a-z]{1,4})\.([0-9a-z]{1,5})")
+PRICE_RATE = re.compile(r"fr\.(?P<rate>[0-9a-z]{1,9})\.(?P<hours>[0-9a-z]{1,5})")
+PRICE_FORECAST_038 = re.compile(r"fc\.(?P<rate>[0-9a-z]{1,9})\.(?P<chance>[0-9a-z]{1,4})\.(?P<hours>[0-9a-z]{1,5})")
 PRICE_PROFILE = re.compile(r"hp\.[0-9a-z]{1,2}(?:\.[0-9a-z]{1,3}){24}")
 PRICE_SOLD = re.compile(r"sh\.([0-9a-z]{1,2})\.([0-9a-z]{1,6})")
 PRICE_SALES = re.compile(PRICE_KEY + r",[0-9a-z]{1,8},[0-9a-z]{1,4}")
@@ -691,13 +692,17 @@ def _price_values(data, history, version):
         if not (last < offset < day_limit and 0 < low <= 10**12 and 0 < price <= 10**12 and count <= 10**9 and sold <= 10**9):
             return False
         last = offset
-    if hours.startswith("fc."):
+    # FF3 carries a daily rate in ten-thousandths and hours watched in tenths.
+    # Only the 0x38 format has a probability between the two numbers.
+    if hours.startswith(("fr.", "fc.")):
         first, slash, hours = hours.partition("/")
-        forecast = PRICE_FORECAST.fullmatch(first)
+        pattern = PRICE_RATE if first.startswith("fr.") else PRICE_FORECAST_038
+        forecast = pattern.fullmatch(first)
         if not forecast or (slash and not hours):
             return False
-        rate, chance, watched = (int(field, 36) for field in forecast.groups())
-        if not (rate <= 10**13 and chance <= 10**6 and 0 < watched <= 10**7):
+        if pattern is PRICE_FORECAST_038 and int(forecast["chance"], 36) > 10**6:
+            return False
+        if not (int(forecast["rate"], 36) <= 10**13 and 0 < int(forecast["hours"], 36) <= 10**7):
             return False
     # A local install may already contain the site's two-week profile of prices by UTC hour.
     if hours.startswith("hp."):
@@ -855,18 +860,31 @@ def lua_data_file(summaries: list[str], generated: int, uploaded: list[str] | No
     return "\n".join(lines)
 
 
+def _addon_toc(game) -> str:
+    own = pathlib.Path(game) / "Interface" / "AddOns" / "ForeverFlip" / "ForeverFlip.toc"
+    try:
+        return own.read_text(encoding="utf-8-sig", errors="replace")
+    except OSError:
+        return ""
+
+
+def estimate_format(game) -> int:
+    """Only the released 0x38 still needs the old FF3 forecast."""
+    toc = _addon_toc(game)
+    # Development builds can have the release number until the next release.
+    if re.search(r"^##\s*Version:\s*3\.8\.0\s*$", toc, re.M):
+        if not any(line.strip().replace("\\", "/").lower() == "modules/dealchance.lua" for line in toc.splitlines()):
+            return 1
+    return 2
+
+
 def pack_toc(text: str, game) -> str:
     """A price pack's TOC for the Forever Flip installed in this game.
 
     Up to 3.7.0-beta.3 Forever Flip listed the packs as its own optional dependencies. Beside such a
     version (Sync updated first) a pack that needs Forever Flip would wait for the addon that waits
     for it, so it does not ask for it until the addon is updated too."""
-    own = pathlib.Path(game) / "Interface" / "AddOns" / "ForeverFlip" / "ForeverFlip.toc"
-    try:
-        listed = re.search(r"^## OptionalDeps:.*\bForeverFlip_(?:Shared|Official)\b",
-                           own.read_text(encoding="utf-8-sig", errors="replace"), re.M)
-    except OSError:
-        return text
+    listed = re.search(r"^## OptionalDeps:.*\bForeverFlip_(?:Shared|Official)\b", _addon_toc(game), re.M)
     return text.replace("## Dependencies: ForeverFlip\n", "") if listed else text
 
 

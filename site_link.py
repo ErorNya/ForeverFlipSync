@@ -357,7 +357,20 @@ def _prices(text, allowed=None):
     return ffscan.read_price_pack(text, allowed)
 
 
-def _read_cache(path, identity, allowed):
+def _estimate_format_matches(text: str, estimates: int | None) -> bool:
+    """Whether forecast tags in a pack belong to the client asking for it.
+
+    Packs with no forecast are valid for either client. A mixed pack is never
+    valid because it can only be a partially replaced cache.
+    """
+    if not isinstance(text, str):
+        return False
+    if estimates not in (1, 2):
+        return True
+    return ("//fr." if estimates == 1 else "//fc.") not in text
+
+
+def _read_cache(path, identity, allowed, estimates=None):
     if path.suffix == ".gz":
         try:
             with gzip.open(path, "rb") as stream:
@@ -369,6 +382,8 @@ def _read_cache(path, identity, allowed):
             raise ValueError("Incomplete price cache") from error
     else:
         text = path.read_text(encoding="utf-8")
+    if not _estimate_format_matches(text, estimates):
+        raise ValueError("price cache belongs to another client")
     return _prices(text, allowed), hashlib.sha256(text.encode()).hexdigest()
 
 
@@ -377,7 +392,7 @@ _cached_prices = functools.lru_cache(maxsize=3)(_read_cache)
 _large_price_cache = functools.lru_cache(maxsize=1)(_read_cache)
 
 
-def _price_cache(path, allowed):
+def _price_cache(path, allowed, estimates=None):
     compressed = path.with_suffix(".lua.gz")
     if compressed.is_file() and (not path.is_file() or compressed.stat().st_mtime_ns > path.stat().st_mtime_ns):
         path = compressed
@@ -386,7 +401,7 @@ def _price_cache(path, allowed):
         raise ValueError("Oversized price cache")
     identity = stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_ino
     read = _cached_prices if path.suffix != ".gz" and stat.st_size <= 8 * 1024 * 1024 else _large_price_cache
-    return read(path, identity, frozenset(allowed))
+    return read(path, identity, frozenset(allowed), estimates)
 
 
 def _write_cache(path, text):
@@ -410,10 +425,12 @@ def _write_cache(path, text):
         tmp.unlink(missing_ok=True)
 
 
-def _installed_prices(path):
+def _installed_prices(path, estimates=None):
     if path.is_file() and path.stat().st_size <= 3 * ffscan.PRICE_LIMIT:
         try:
             text = path.read_text(encoding="utf-8")
+            if not _estimate_format_matches(text, estimates):
+                return {}
             return _prices(text) if len(text) <= ffscan.PRICE_LIMIT else ffscan.read_price_pack(text, installed=True)
         except ValueError:
             pass
@@ -910,6 +927,7 @@ def exchange(game: pathlib.Path, folder: pathlib.Path, site: str, token: str, st
         # The first request of a run has not measured the clock yet, and the cache check comes before it.
         _skew = float(link["clock_skew"])
     packs = pathlib.Path(folder) / PACKS
+    estimates = ffscan.estimate_format(game)
     official = game / "Interface" / "AddOns" / "ForeverFlip_Official"
     files = (official / "Data.lua", official / "ForeverFlip_Official.toc")
     before = _signature(files)
@@ -930,7 +948,7 @@ def exchange(game: pathlib.Path, folder: pathlib.Path, site: str, token: str, st
         cached = packs / f"{key}.lua"
         pack, digest, since = None, None, 0
         try:
-            parsed, saved_digest = _price_cache(cached, allowed)
+            parsed, saved_digest = _price_cache(cached, allowed, estimates)
             if scope in parsed and max(v[0] for v in parsed.values()) <= site_now() + 600:
                 pack = parsed
                 since = max(v[0] for v in pack.values())
@@ -945,7 +963,7 @@ def exchange(game: pathlib.Path, folder: pathlib.Path, site: str, token: str, st
         if digest:
             params["digest"] = digest
         params["history_days"] = ffscan.HISTORY_DAYS
-        params["estimates"] = 1
+        params["estimates"] = estimates
         if prices_only:
             params["prices_only"] = 1
         query = urllib.parse.urlencode(params)
@@ -981,6 +999,8 @@ def exchange(game: pathlib.Path, folder: pathlib.Path, site: str, token: str, st
             pack = None
         elif feed.get("official") is not None:
             current = feed["official"]
+            if not _estimate_format_matches(current, estimates):
+                raise LinkError("The site returned prices for another client")
             progress(f"Checking {scope} prices…")
             received = _prices(current, allowed)
             if scope not in received:
@@ -1056,7 +1076,7 @@ def exchange(game: pathlib.Path, folder: pathlib.Path, site: str, token: str, st
         if not rewrite:
             times = old_times
         elif link.get("files") != before or any(old_times.get(name, 0) > times.get(name, 0) for name in expected):
-            previous = _installed_prices(files[0])
+            previous = _installed_prices(files[0], estimates)
             keep = {name: previous[name] for name in sorted(expected) if name in previous
                     and times.get(name, 0) < previous[name][0] <= clock + 600
                     and (name not in companions or clock - previous[name][0] <= ffscan.MAX_AGE)}

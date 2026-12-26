@@ -2,6 +2,7 @@
 
 __import__('_setup')  # this repository and the addon's test helpers on the path
 import gzip
+import hashlib
 import io
 import json
 import pathlib
@@ -345,7 +346,7 @@ class Exchange(unittest.TestCase):
             self.assertEqual(call.call_args.args[1], "/api/sync/free?region=eu&house=111")
             original = data.read_bytes()
             self.assertIn(days.encode(), original)
-            for extra in (days + "/7.9.a.1.0", "t.9.a.1.0", "07.9.a.1.0", "//0.a", "//fc.1.1.1"):
+            for extra in (days + "/7.9.a.1.0", "t.9.a.1.0", "07.9.a.1.0", "//0.a", "//fr.1.1", "//fc.1.1.1"):
                 with self.subTest(extra=extra):
                     call.return_value = feed(extra)
                     # The same bytes may already have passed the linked build's checks.
@@ -516,6 +517,100 @@ class Exchange(unittest.TestCase):
         installed = (game / "Interface/AddOns/ForeverFlip_Official/Data.lua").read_text()
         self.assertEqual(set(ffscan.read_price_pack(installed)), {"EU Normal-Alliance", "EU Normal-Neutral"})
         self.assertIn("t.8.9.1.0//0.a/n.b", installed)
+
+    def test_estimates_follow_the_installed_addon_even_at_the_same_snapshot(self):
+        scope, state = "EU Normal-Alliance", {}
+        toc = self.game / "Interface/AddOns/ForeverFlip/ForeverFlip.toc"
+        data = self.game / "Interface/AddOns/ForeverFlip_Official/Data.lua"
+        toc.parent.mkdir(parents=True)
+        released = "## Version: 3.8.0\nModules\\Deals.lua\n"
+        current = released + "Modules\\DealChance.lua\n"
+        tags = {1: "fc.1.2.k", 2: "fr.1.k"}
+
+        def feed(_site, path, **_):
+            query = parse_qs(urlsplit(path).query)
+            self.assertEqual(query["estimates"], [str(expected)])
+            text = pack({scope: 120}, [f"FF3|{scope}|3c|c:1,a,9,1,//{tags[expected]}"])
+            digest = hashlib.sha256(text.encode()).hexdigest()
+            return {"scope": scope, "at": 120, "official": None if query.get("digest") == [digest] else text}
+
+        args = (self.game, self.folder, "https://s", "tok", state, {scope}, [])
+        with patch.object(site_link, "_call", side_effect=feed), patch.object(site_link.time, "time", return_value=125):
+            for manifest, expected, changed in ((None, 2, True), (released, 1, True), (current, 2, True),
+                                                (current, 2, False), (released, 1, True)):
+                with self.subTest(manifest=manifest, changed=changed):
+                    if manifest:
+                        toc.write_text(manifest, encoding="utf-8-sig")
+                    result = site_link.exchange(*args, prices_only=True)
+                    self.assertEqual(result["installed"], changed)
+                    scan = ffscan.read_price_pack(data.read_text(encoding="utf-8"))[scope][1]
+                    self.assertTrue(scan.endswith("//" + tags[expected]))
+
+    def test_a_delayed_cache_in_the_other_format_cannot_install_its_companion(self):
+        home, neutral = "EU Normal-Alliance", "EU Normal-Neutral"
+        toc = self.game / "Interface/AddOns/ForeverFlip/ForeverFlip.toc"
+        cache = self.folder / site_link.PACKS / "eu-111.lua"
+        installed = self.game / "Interface/AddOns/ForeverFlip_Official/Data.lua"
+
+        def dated(tag, home_at, neutral_at):
+            return pack({home: home_at, neutral: neutral_at}, [
+                f"FF3|{home}|{ffscan.enc36(home_at)}|c:1,a,9,1,//{tag}",
+                f"FF3|{neutral}|{ffscan.enc36(neutral_at)}|c:2,b,9,1,//{tag}",
+            ])
+
+        # The cached neutral row is newer than the faction row, so a timestamp-only
+        # check would ask with the old cache's maximum and accept it unchanged.
+        old_cache = {1: "fr.1.k", 2: "fc.1.2.k"}
+        current = {1: "fc.2.3.k", 2: "fr.2.k"}
+        self.addCleanup(setattr, site_link, "_skew", 0.0)
+        for expected in (1, 2):
+            with self.subTest(estimates=expected):
+                self.folder.joinpath(site_link.PACKS).mkdir(parents=True, exist_ok=True)
+                cache.write_text(dated(old_cache[expected], 220, 300), encoding="utf-8")
+                if expected == 1:
+                    toc.parent.mkdir(parents=True, exist_ok=True)
+                    toc.write_text("## Version: 3.8.0\nModules\\Deals.lua\n", encoding="utf-8-sig")
+                else:
+                    toc.unlink(missing_ok=True)
+                state = {}
+                response = dated(current[expected], 240, 250)
+                requests = []
+
+                def feed(_site, path, **_):
+                    query = parse_qs(urlsplit(path).query)
+                    requests.append(query)
+                    self.assertEqual(query["estimates"], [str(expected)])
+                    # A stale cache would request 300 and receive no body. A
+                    # format-aware read must retry from zero and take this pack.
+                    since = int(query["since"][0])
+                    return {"scope": home, "at": 300 if since else 250,
+                            "official": None if since else response}
+
+                with patch.object(site_link, "_call", side_effect=feed), \
+                        patch.object(site_link.time, "time", return_value=500):
+                    result = site_link.exchange(self.game, self.folder, "https://s", "tok", state,
+                                                {home}, [], prices_only=True)
+                self.assertTrue(result["installed"])
+                self.assertEqual(requests[0]["since"], ["0"])
+                text = installed.read_text(encoding="utf-8")
+                self.assertIn("//" + current[expected].split(".", 1)[0] + ".", text)
+                self.assertNotIn("//" + old_cache[expected].split(".", 1)[0] + ".", text)
+                rows = ffscan.read_price_pack(text)
+                self.assertEqual((rows[home][0], rows[neutral][0]), (240, 250))
+
+    def test_bad_or_mixed_estimates_never_replace_a_working_pack(self):
+        scope = "EU Normal-Alliance"
+        data = self.game / "Interface/AddOns/ForeverFlip_Official/Data.lua"
+        data.parent.mkdir(parents=True, exist_ok=True)
+        original = pack({scope: 120}, [f"FF3|{scope}|3c|c:1,a,9,1,//fr.1.k"])
+        data.write_text(original, encoding="utf-8")
+        for value in (42, pack({scope: 121}, [f"FF3|{scope}|3d|c:1,a,9,1,//fr.2.k;c:2,b,9,1,//fc.1.2.k"])):
+            with self.subTest(value=type(value)), patch.object(site_link, "_call", return_value={
+                "scope": scope, "at": 121, "official": value,
+            }), patch.object(site_link.time, "time", return_value=125):
+                with self.assertRaises(site_link.LinkError):
+                    site_link.exchange(self.game, self.folder, "https://s", "tok", {}, {scope}, [], prices_only=True)
+                self.assertEqual(data.read_text(encoding="utf-8"), original)
 
     def test_bundled_neutral_prices_are_not_downloaded_again_for_plans(self):
         home, neutral = "EU Normal-Alliance", "EU Normal-Neutral"
@@ -917,12 +1012,17 @@ class Exchange(unittest.TestCase):
         days = "/".join(ffscan.enc36(age) + ".9.a.1.0" for age in range(30))
         hours = "/".join(ffscan.enc36(age) + ".a" for age in range(24))
         tagged = "fc.0.0.1/sh.0.1/sh.n.2/"
+        rate = f"fr.{ffscan.enc36(10**13)}.{ffscan.enc36(10**7)}"
         for history in (days, days + "//" + hours, "//" + hours, days + "//" + tagged + hours,
-                        "//fc.1.1.1", "//sh.0.1"):
+                        "//fc.1.1.1", "//sh.0.1", "//fr.0.1", "//" + rate,
+                        days + "//" + rate + "/hp.e" + ".rs" * 24 + "/sh.0.1/" + hours):
             self.assertIn(scope, ffscan.read_price_pack(build("c:1,a,9,1," + history)))
         for invalid in ("//o.a", "//1.0", "0.9.a.1.0//", "//1.a/1.b", "//1.a/0.a", "//0.zzzzzzzzzz",
                         "//hp.e" + ".rs" * 23, "//hp.f" + ".rs" * 24, "//hp.e" + ".zzz" * 24,
                         "//1.a//2.b", "u.1.1.1.1", "0.a.9.1.0/", "//fc.1.1.0", "//fc.1.zzzz.1",
+                        "//fr.1", "//fr.1.0", "//fr.1.1.1", "//fr.1.1/", "//fr.1.1/fr.1.1",
+                        "//fr.1.1/fc.1.1.1", "//fc.1.1.1/fr.1.1", "//0.a/fr.1.1",
+                        f"//fr.{ffscan.enc36(10**13 + 1)}.1", f"//fr.1.{ffscan.enc36(10**7 + 1)}",
                         "//fc.zzzzzzzzz.1.1", "//fc.1.1.1/fc.1.1.1", "//0.a/fc.1.1.1", "//sh.o.1",
                         "//sh.0.0", "//sh.1.1/sh.1.2", "//sh.1.1/sh.0.1", "//0.a/sh.1.2"):
             with self.subTest(history=invalid), self.assertRaises(ValueError):

@@ -72,8 +72,10 @@ in the public app only changes where it keeps files.
   `ForeverFlip_Official` atomically. Restart WoW after the first installation, then use `/reload`
   for later updates. **Auction prices** shows the website's price count and snapshot time alongside
   GitHub community scans for each auction house. Each listed item can have up to 30 daily and 24 hourly prices. Missing observations
-  stay empty. The addon uses the prices for history, `Sure` and `Est./day`, then checks live listings
-  before it permits a trade. During a first cold 30-day pack build, the window reports the auction
+  stay empty. The addon uses the daily sales rate and observation hours to estimate `Sale chance`
+  for the whole lot at its price and listing duration. Sync requests the older format only for
+  Forever Flip 0x38. The addon checks live listings before it permits a trade.
+  During a first cold 30-day pack build, the window reports the auction
   house being downloaded and when the site is preparing its pack. Repeated polls reuse the server's
   cached pack metadata instead of reopening the price database.
 - **Linked site account.** Use **Sign in** under **Data sources → Website** to link the helper.

@@ -14,7 +14,7 @@ from unittest.mock import Mock, patch
 import ffscan
 import foreverflip_sync as helper
 import site_link
-from test_addon import SETUP, runtime
+from test_addon import ADDON, SETUP, runtime
 from test_sync import make_scan, market
 
 
@@ -93,6 +93,16 @@ class StreamingTests(unittest.TestCase):
             self.assertEqual(len(state["uploaded"]), 3)
 
     def test_site_and_legacy_records_reach_the_real_addon_in_one_row_batches(self):
+        # CI can run against the 0x38 tag. A current addon also reads the previous pack after an upgrade.
+        toc = self.game / "Interface/AddOns/ForeverFlip/ForeverFlip.toc"
+        toc.parent.mkdir(parents=True)
+        toc.write_bytes((ADDON / toc.name).read_bytes())
+        installed = ffscan.estimate_format(self.game)
+        for estimates in range(installed, 0, -1):
+            with self.subTest(estimates=estimates):
+                self.check_price_import(estimates, installed)
+
+    def check_price_import(self, estimates, installed):
         lua = runtime()
         lua.execute(SETUP + '''
             local E=ForeverFlip.Engine
@@ -105,14 +115,17 @@ class StreamingTests(unittest.TestCase):
         neutral = "EU Normal-Neutral"
         stamp = ffscan.enc36(at)
         # CI can check out just the addon and Sync. Also run the site's producer in ACX.
-        prediction = {"perDay": 3.25, "sure": 0.825, "hours": 2}
-        fc = ".".join(ffscan.enc36(n) for n in (32500, 825000, 20))
-        scan = f"FF3|{scope}|{stamp}|c:10,2s,28,5,//fc.{fc};c:11,2s,28,5,;c:12,2s,28,5,//fc.0.0.k"
+        predictions = {"c:10": dict(perDay=3.25, hours=2), "c:12": dict(perDay=0, hours=2)}
+        rate, zero = f"fr.{ffscan.enc36(32500)}.k", "fr.0.k"
+        if estimates == 1:
+            predictions["c:10"]["sure"], predictions["c:12"]["sure"] = 0.825, 0
+            rate, zero = f"fc.{ffscan.enc36(32500)}.{ffscan.enc36(825000)}.k", "fc.0.0.k"
+        scan = f"FF3|{scope}|{stamp}|c:10,2s,28,5,//{rate};c:11,2s,28,5,;c:12,2s,28,5,//{zero}"
         if (SITE / "export.py").is_file():
             with patch.object(sys, "path", [str(SITE), *sys.path]):
                 import export
                 generated = export.encode_history(scope, at, dict.fromkeys(("c:10", "c:11", "c:12"), (100, 80, 5)),
-                                                  {}, {}, {"c:10": prediction, "c:12": dict(perDay=0, sure=0, hours=2)})
+                                                  {}, {}, predictions, estimates=estimates)
                 self.assertEqual(generated, scan)
                 scan = generated
         legacy = f"FF1|{neutral}|{stamp}|c:10,5k,4f,1"
@@ -133,11 +146,33 @@ class StreamingTests(unittest.TestCase):
             assert(j.peakRows==1 and j.rows==4 and R.community.merged==2)
             local h=F.db.markets["EU Normal-Alliance"].history
             assert(D.rateOf("c:10",h["c:10"],100,now).perDay==3.25)
-            local sure=D.sureOf("c:10",100,1,now)
-            assert(sure<=0.825 and sure>0.824, "a minute old: "..sure)
-            assert(F.UI.dealSureText({key="c:10",mode="flip",exit=100},now):find("~82%",1,true))
-            assert(h["c:11"].shared.sure==nil and h["c:11"].shared.perDay==nil)
-            assert(h["c:12"].shared.sure==0 and h["c:12"].shared.perDay==0)
+            local quote=h["c:10"].shared
+            assert(quote.hours==2 and quote.perDay==3.25)
+            assert(h["c:11"].shared.hours==nil and h["c:11"].shared.perDay==nil)
+            assert(h["c:12"].shared.hours==2 and h["c:12"].shared.perDay==0)
             local other=F.db.markets["EU Normal-Neutral"].history["c:10"].shared
-            assert(other.m==200 and not other.sure and not other.perDay)
+            assert(other.m==200 and not other.hours and not other.perDay)
+        ''')
+        if installed == 1:
+            lua.execute('''
+                local p=ForeverFlip.Deals.sureOf("c:10",100,1,now)
+                assert(p<=0.825 and p>0.824)
+            ''')
+            return
+        lua.execute('''
+            -- Both formats supply the same rate. The old percentage must not affect the result.
+            local F=ForeverFlip
+            local D,M=F.Deals,F.Market
+            assert(M.MAX_LISTING_HOURS==24)
+            local deal={key="c:10",mode="flip",exit=100,qty=5}
+            local fresh=M.freshness(60)
+            for _,hours in ipairs({24,48,24}) do
+                local expected=M.rateChances(3.25,hours)(deal.qty)*fresh
+                local p,approx=D.saleChanceOf(deal.key,deal.exit,deal.qty,now,nil,hours)
+                assert(approx and math.abs(p-expected)<1e-10)
+                if hours==24 then
+                    assert(p<D.saleChanceOf(deal.key,deal.exit,1,now))
+                    assert(F.UI.dealSaleChanceText(deal,now)==F.UI.saleChanceEstimateText(expected))
+                end
+            end
         ''')
