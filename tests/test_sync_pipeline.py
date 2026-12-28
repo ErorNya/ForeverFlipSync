@@ -369,14 +369,14 @@ local scope = F.Engine.scope()
             [scope] = { published_at = now - 3600, checked_at = now - 120, uploaders = 4 } } }
         R.importCommunity()
         assert(R.community.scopes[scope].sharers == 4)
-        F.db.settings.rawScans = false
         UI.show('settings:share'); UI.refreshShare()
         local text = UI.shareStatus
         assert(text:find('4 players share scans of this house', 1, true), text)
-        assert(text:find('Add yours', 1, true), text)
-        F.db.settings.rawScans = true
-        UI.refreshShare()
-        assert(not UI.shareStatus:find('Add yours', 1, true), 'already sharing: no invitation')''')
+        assert(not text:find('Add yours', 1, true), 'no scan to send yet')
+        fullScan(); UI.refreshShare()
+        assert(UI.shareStatus:find('Add yours', 1, true), UI.shareStatus)
+        R.send(); UI.refreshShare()
+        assert(not UI.shareStatus:find('Add yours', 1, true), 'already sent: no invitation')''')
 
     def test_only_own_scans_give_no_community_price(self):
         line = ffscan.encode_summary('Realm-Alliance', 1_800_000_000, {'i:2589': (10, 9, 2)})

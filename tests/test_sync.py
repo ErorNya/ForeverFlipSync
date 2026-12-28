@@ -16,8 +16,8 @@ import ffscan
 
 RAW = SETUP + '''enableTimeLeft()
 local F=ForeverFlip
-F.db.settings.rawScans=true
 fullScan()
+assert(F.Raw.send()) -- the player's click on Send my scan to the community
 '''
 
 
@@ -65,23 +65,23 @@ class AddonCaptureTests(unittest.TestCase):
 
     def test_only_the_last_scans_are_kept(self):
         lua = runtime()
-        lua.execute(RAW + '''for i=1,12 do now=now+901;F.db.lastScan=0;fullScan() end''')
+        lua.execute(RAW + '''for i=1,12 do now=now+901;F.db.lastScan=0;fullScan();assert(F.Raw.send()) end''')
         self.assertEqual(lua.eval('#ForeverFlipRaw.scans'), 3)
 
     def test_scans_the_helper_uploaded_are_dropped(self):
         lua = runtime()
-        lua.execute(RAW + '''now=now+901;F.db.lastScan=0;fullScan()
+        lua.execute(RAW + '''now=now+901;F.db.lastScan=0;fullScan();F.Raw.send()
         local old=ForeverFlipRaw.scans[2]
         ForeverFlipShared={uploaded={[old.scope..'@'..old.at]=true},scans={}}
-        now=now+901;F.db.lastScan=0;fullScan()
+        now=now+901;F.db.lastScan=0;fullScan();F.Raw.send()
+        assert(#ForeverFlipRaw.scans==2)
         for _,s in ipairs(ForeverFlipRaw.scans) do assert(s.at~=old.at,'an uploaded scan is not kept') end''')
 
-    def test_nothing_is_kept_with_the_setting_off(self):
+    def test_nothing_is_saved_until_the_player_sends_the_scan(self):
         lua = runtime()
-        lua.execute(SETUP + '''assert(ForeverFlip.db.settings.rawScans, 'kept for the helper by default')
-        ForeverFlip.db.settings.rawScans = false
-        fullScan()''')
-        self.assertIsNone(lua.eval('ForeverFlipRaw'))
+        lua.execute(SETUP + 'fullScan() SENT = ForeverFlipRaw; ForeverFlip.Raw.send()')
+        self.assertIsNone(lua.eval('SENT'))
+        self.assertEqual(lua.eval('#ForeverFlipRaw.scans'), 1)
 
 
 class HelperFormatTests(unittest.TestCase):

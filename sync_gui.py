@@ -1174,6 +1174,7 @@ class SyncWindow:
         self.quitting = False  # Quit from the tray: the window closes for good
         self.spin_angle, self.spinning = 90, False
         self.layout_job = None
+        self.laying_out = self.layout_again = False
         self.drawn_size = self.header_width = None
         self.header_bottom = 0
         self.last_total = None
@@ -1683,9 +1684,23 @@ class SyncWindow:
         self.layout()
 
     def layout(self):
-        c, s, root = self.bg, self.s, self.root
-        if c is None:
+        """One layout at a time. Measuring a plate (update_idletasks) runs the jobs that wait, the layout its
+        new size asked for among them, and they ran inside one another. That one now follows this one."""
+        if self.laying_out:
+            self.layout_again = True
             return
+        if self.bg is None:
+            return
+        self.laying_out, self.layout_again = True, False
+        try:
+            self.place_plates()
+        finally:
+            self.laying_out = False
+        if self.layout_again:
+            self.request_layout()
+
+    def place_plates(self):
+        c, s, root = self.bg, self.s, self.root
         cw = c.winfo_width()
         w = cw if cw > 1 else self.width
         margin, _ = self.margins(w)
@@ -2658,7 +2673,7 @@ class SyncWindow:
                     session.retry_at = 0
                 session.refresh_credentials(self.config, force=force)
                 if not self.core.saved_variable_files(game):
-                    self.core.log('No saved Forever Flip scan yet. Make a full scan in game, then /reload.')
+                    self.core.log('No scan to share yet. After a full scan in game, use Send my scan to the community in the settings of Forever Flip.')
                 try:
                     count = session.sync(force=force,
                                          progress=lambda message: self.events.put(('sync_progress', message)))

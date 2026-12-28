@@ -186,6 +186,8 @@ class AutoUpdateTests(ReadyWindow):
         self.enterContext(patch.object(helper, 'save_json', lambda path, data: self.saved.append(dict(data))))
         self.enterContext(patch.object(sync_gui.edition, 'FULL', False))
         self.enterContext(patch.object(sync_gui.self_update, 'running_executable', return_value=self.EXE))
+        # The saved report names the system. Python asks for that once in a process, and through Popen.
+        sync_gui.diagnostics.platform.platform()
         self.enterContext(patch.object(sync_gui.subprocess, 'Popen', lambda cmd, **kw: self.started.append(cmd)))
         self.enterContext(patch.object(sync_gui.sys, 'argv', ['ForeverFlipSync.exe', '--tray', '--paused']))
         self.destroy = self.enterContext(patch.object(w, 'destroy'))
@@ -606,6 +608,7 @@ class TrayWindowTests(ReadyWindow):
 
     def test_a_burst_of_resizes_lays_the_window_out_once(self):
         w = self.window
+        self.root.update_idletasks()  # the layouts opening the window asked for
         with patch.object(self.root, 'after_idle') as idle:
             w.request_layout()
             w.request_layout()
@@ -616,6 +619,28 @@ class TrayWindowTests(ReadyWindow):
         with patch.object(w, 'draw_background', side_effect=lambda *a: drawn.append(a)):
             w.layout()
         self.assertEqual(drawn, [], 'the same size draws no backdrop again')
+
+    def test_a_layout_asked_for_while_one_runs_waits_for_it(self):
+        # Measuring a plate handles Tk's waiting jobs, the layout its new size asks for too. They ran
+        # inside one another, up to eight deep when the window opened.
+        w = self.window
+        deep, runs, fit = [0], [], w.panels[0].fit
+
+        def fits(width):
+            deep[0] += 1
+            runs.append(deep[0])
+            if len(runs) == 1:
+                w.request_layout()
+                self.root.update_idletasks()
+            deep[0] -= 1
+            return fit(width)
+        self.root.update_idletasks()
+        with patch.object(w.panels[0], 'fit', side_effect=fits):
+            w.layout()
+            self.assertEqual(runs, [1], 'the second waits')
+            self.root.update_idletasks()
+        self.assertGreaterEqual(len(runs), 2, 'and then runs')
+        self.assertEqual(set(runs), {1})
 
     def test_without_an_icon_the_window_is_not_hidden(self):
         w = self.window

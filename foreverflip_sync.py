@@ -3,7 +3,7 @@
 The game gives addons no network access, so this small program runs next to the game:
 
 1. Upload. When Forever Flip's SavedVariables file changes (after /reload or logout), the full scans the
-   addon kept (setting "Keep my full scans for the Forever Flip Sync helper") are checked and shared.
+   player sent with "Send my scan to the community" in the addon's settings are checked and shared.
    A scan is refused before sending when it is incomplete, older than 7 days or its seal (the
    checksum the addon computed while reading it) does not match because it was changed. A good scan
    goes, unchanged, into a secret gist of your GitHub account, and an issue in the community data
@@ -70,7 +70,7 @@ import installer  # noqa: E402
 import edition  # noqa: E402
 
 # The release this helper ships with; `devflow.py release` writes it with the addon's version.
-VERSION = "3.9.0-beta.1"
+VERSION = "3.9.0-beta.2"
 DEFAULT_REPO = "ErorNya/ForeverFlip-Data"
 ADDON_REPO = "ErorNya/ForeverFlip"
 UPDATE_EVERY = 6 * 3600  # how often new releases of the addon and of Sync are looked for

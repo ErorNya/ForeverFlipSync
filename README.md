@@ -28,7 +28,8 @@ result with the SHA-256 beside the EXE on GitHub.
 ## Public downloads and sharing
 
 - **GitHub uploads.** Under **Data sources → GitHub**, choose **Sign in** to enable
-  **Share my full scans publicly**. Full auction house scans the addon kept are checked (complete, at most 7 days old, seal
+  **Share my full scans publicly**. After a full scan, press **Send my scan to the community** in the addon's
+  settings and agree to the reload. Sync picks the scan up by itself. It is checked (complete, at most 7 days old, seal
   intact) and shared through a secret gist and an issue in the
   [data repository](https://github.com/ErorNya/ForeverFlip-Data).
 - **GitHub downloads.** Sync writes community scan summaries for your realms into the
@@ -226,7 +227,10 @@ as changed. The same commands work in PowerShell and Bash:
 python -m pip install -r requirements-dev.txt
 python tools/check.py            # pyflakes, then every test
 python tools/check.py pipeline   # pyflakes, then tests/test_*pipeline*.py
+python tools/check.py --tests    # the tests without pyflakes
 ```
+
+Four test files run at once, each in a process of its own. `FF_JOBS=1` runs them one after another.
 
 `git config core.hooksPath .githooks` runs `tools/check.py` before each commit on both systems. The
 hook uses `FF_SYNC_PYTHON` when set, then the workspace's `..\.tools\python\Scripts\python.exe`, then

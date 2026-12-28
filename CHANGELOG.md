@@ -4,8 +4,18 @@
 
 ### Changed
 
+- **Sync shares only the scans you send.** In 0x39 press **Send my scan to the community** in the settings of Forever Flip after a full scan and
+  agree to the reload. Sync picks the scan up by itself and shares it on GitHub, as long as you are signed in and **Share my full scans
+  publicly** is on. A scan an older Forever Flip kept is still shared.
 - **A linked Sync asks the site for sales a day and the hours watched,** because Forever Flip 0x39 works out the Sale chance of the whole lot
   itself. Forever Flip 0x38 still gets the prices in the format it reads. Nothing changes without a linked account.
+- **The window opens sooner.** Placing its sections started the same work again inside itself, up to eight times deep. It now runs once at a
+  time, and on Linux the first picture took about 0.12 s where it took 0.24.
+
+### Development
+
+- `tools/check.py` runs each test file in a process of its own, four at a time, because the tests that open the window mostly wait. The tests take
+  18 s where they took 80. `FF_JOBS=1` runs them one after another, and `--tests` leaves pyflakes out.
 
 ## [3.8.0](https://github.com/ErorNya/ForeverFlip/releases/tag/v3.8.0) - 2026-12-25
 
