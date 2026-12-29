@@ -1650,8 +1650,13 @@ class SyncWindow:
         if short:
             tracked(c, ix + s(27), cy, shown, f['status'], C.text, track, tags=tags)
         else:
-            c.create_text(ix + s(27), cy, text=shown, font=f['status'], fill=C.text, width=bw - inner,
-                          anchor='w', tags=tags)
+            said = c.create_text(ix + s(27), cy, text=shown, font=f['status'], fill=C.text, width=bw - inner,
+                                 anchor='w', tags=tags)
+            for share in (1.4, 1.2, 1):  # in a wide font the words can break into a third line
+                top, bottom = c.bbox(said)[1::2]
+                if bottom - top < bh - s(4):
+                    break
+                c.itemconfigure(said, text=tracked_fit(f['status'], text, 0, int(label_width * share)))
 
         # The product: its name and what it does.
         if stacked:

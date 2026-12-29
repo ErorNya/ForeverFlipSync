@@ -42,6 +42,7 @@ class Home(unittest.TestCase):
 
 
 class MenuTests(Home):
+    @unittest.skipIf(os.name == 'nt', 'Windows has no such folder names')
     def test_the_entry_starts_the_program_whatever_its_folder_is_called(self):
         for name in ('ForeverFlipSync', 'My Games/50% "off"/$x`y\\z/Sync', 'ігри/Sync'):
             program = self.program(name)
@@ -128,6 +129,7 @@ class InstallTests(Home):
 
 
 class LoginTests(Home):
+    @unittest.skipIf(os.name == 'nt', 'Windows paths need other quoting')
     def test_the_packaged_file_starts_itself_and_moves_the_entry_once(self):
         autostart.enable()  # from the sources, as a developer had it
         program = self.program('apps/ForeverFlipSync')

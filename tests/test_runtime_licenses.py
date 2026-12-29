@@ -4,7 +4,7 @@ __import__('_setup')
 from importlib.metadata import PackagePath
 import importlib.util
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import sys
 import tempfile
 import unittest
@@ -103,7 +103,7 @@ class RuntimeNotices(unittest.TestCase):
                 return 'libc6:amd64: /lib/x86_64-linux-gnu/libc.so.6\n' if command[2].startswith('/lib/') else ''
             return '2.35-0ubuntu3'
         with patch.object(licenses, '_output', side_effect=output):
-            self.assertEqual(licenses._debian_package(Path('/usr/lib/x86_64-linux-gnu/libc.so.6')),
+            self.assertEqual(licenses._debian_package(PurePosixPath('/usr/lib/x86_64-linux-gnu/libc.so.6')),
                              ('libc6', '2.35-0ubuntu3', (Path('/usr/share/doc/libc6/copyright'),)))
 
     @unittest.skipUnless(importlib.util.find_spec('PyInstaller'), 'PyInstaller is a build dependency')
