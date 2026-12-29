@@ -26,6 +26,7 @@ import addon_update
 import autostart
 import diagnostics
 import edition
+import ffscan
 import github_login
 import installer
 import linux_desktop
@@ -2710,7 +2711,7 @@ class SyncWindow:
                     session.retry_at = 0
                 session.refresh_credentials(self.config, force=force)
                 if not self.core.saved_variable_files(game):
-                    self.core.log('No scan to share yet. After a full scan in game, use Send my scan to the community in the settings of Forever Flip.')
+                    self.core.log('No scan to share yet. ' + ffscan.scan_hint(game))
                 try:
                     count = session.sync(force=force,
                                          progress=lambda message: self.events.put(('sync_progress', message)))

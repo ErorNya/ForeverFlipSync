@@ -28,6 +28,8 @@
 
 ### Fixed
 
+- **Sync names the right setting when there is no scan to share.** With Forever Flip 0x38 or older it asked for the Send my scan to the community button,
+  which only 0x39 has. Now it names the switch those versions have.
 - **Sync no longer trips over its own update.** Between the download of a new version and the restart, the running copy read the parts it had not used
   yet from the new file, which could end in an error. It now reads them from its own.
 - **Sync on Linux trusts the certificates your system trusts.** A certificate that a company proxy added to the system was refused, and the advice in the error

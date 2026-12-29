@@ -883,6 +883,14 @@ def estimate_format(game) -> int:
     return 2
 
 
+def scan_hint(game) -> str:
+    """How the Forever Flip installed in this game hands a full scan to Sync: a button since 0x39, a switch before."""
+    version = re.search(r"^##\s*Version:\s*(\d+)\.(\d+)", _addon_toc(game), re.M)
+    if version and (int(version[1]), int(version[2])) < (3, 9):
+        return "Turn on Keep scans for Forever Flip Sync in the settings of Forever Flip, then make a full scan in game."
+    return "After a full scan in game, use Send my scan to the community in the settings of Forever Flip."
+
+
 def pack_toc(text: str, game) -> str:
     """A price pack's TOC for the Forever Flip installed in this game.
 

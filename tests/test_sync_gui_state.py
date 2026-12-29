@@ -2,6 +2,7 @@
 __import__('_setup')  # this repository and the addon's test helpers on the path
 import pathlib
 import queue
+import tempfile
 import unittest
 import urllib.error
 from types import SimpleNamespace
@@ -57,6 +58,29 @@ class GuiStateTests(unittest.TestCase):
         self.assertEqual(session.retry_at, 0)
         session.refresh_credentials.assert_called_once()
         session.sync.assert_called_once()
+
+    def test_the_missing_scan_names_what_the_installed_addon_has(self):
+        for version, name in (('3.7.0', 'Keep scans for Forever Flip Sync'), ('3.8.0', 'Keep scans for Forever Flip Sync'),
+                              ('3.9.0-beta.4', 'Send my scan to the community'), (None, 'Send my scan to the community')):
+            with self.subTest(version=version), tempfile.TemporaryDirectory() as folder:
+                game = pathlib.Path(folder)
+                if version:
+                    toc = game / 'Interface' / 'AddOns' / 'ForeverFlip' / 'ForeverFlip.toc'
+                    toc.parent.mkdir(parents=True)
+                    toc.write_text(f'## Interface: 16001\n## Version: {version}\n', encoding='utf-8')
+                log = Mock()
+                window = SimpleNamespace(busy=False, game=game, closing=False, status=Mock(), set_busy=Mock(),
+                                         share=Mock(get=Mock(return_value=False)), account=None, config={},
+                                         events=queue.Queue(),
+                                         session=SimpleNamespace(upload=False, state={}, sync=Mock(return_value=0),
+                                                                 refresh_credentials=Mock()),
+                                         core=SimpleNamespace(saved_variable_files=Mock(return_value=[]), log=log,
+                                                              community_report=Mock(return_value={})))
+                with patch.object(sync_gui.threading, 'Thread') as thread:
+                    thread.side_effect = lambda target, **kw: SimpleNamespace(start=target)
+                    sync_gui.SyncWindow.start_sync(window)
+                log.assert_called_once()
+                self.assertIn(name, log.call_args.args[0])
 
     def test_signing_out_during_a_sync_does_not_break_it(self):
         window = SimpleNamespace(busy=False, game=pathlib.Path('game'), closing=False,
