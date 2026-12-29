@@ -5,12 +5,24 @@ from __future__ import annotations
 
 import os
 import pathlib
+import re
 import subprocess
 import sys
 
 GAME_PATHS = [r'C:\World of Warcraft\_forever_', r'C:\Program Files (x86)\World of Warcraft\_forever_',
               r'C:\Program Files\World of Warcraft\_forever_', r'D:\World of Warcraft\_forever_',
               r'C:\Program Files (x86)\World of Warcraft\_retail_', r'C:\World of Warcraft\_retail_']
+# Where the game is kept on a drive: Windows' own, or the drive_c of a Wine prefix.
+RELATIVE = ('World of Warcraft', 'WOW/World of Warcraft', 'Games/World of Warcraft', 'Games/WoW',
+            'WoW', 'Battle.net/World of Warcraft', 'Program Files/World of Warcraft',
+            'Program Files (x86)/World of Warcraft')
+# The prefixes of Wine, Lutris, Faugus, Bottles, Heroic and Steam (Proton), from the home folder.
+PREFIXES = ('.wine', 'Games/*', 'Faugus/*', '.local/share/wineprefixes/*', '.local/share/bottles/bottles/*',
+            '.var/app/com.usebottles.bottles/data/bottles/bottles/*', 'Games/Heroic/Prefixes/*',
+            'Games/Heroic/Prefixes/default/*', '.local/share/Steam/steamapps/compatdata/*/pfx',
+            '.steam/steam/steamapps/compatdata/*/pfx',
+            '.var/app/com.valvesoftware.Steam/.local/share/Steam/steamapps/compatdata/*/pfx')
+LOCAL_DISKS = {'btrfs', 'exfat', 'ext2', 'ext3', 'ext4', 'f2fs', 'fuseblk', 'ntfs', 'ntfs3', 'vfat', 'xfs', 'zfs'}
 CLIENTS = {'_forever_': 'wowf', '_retail_': 'wow'}  # client folder -> its Battle.net product
 OTHER_CLIENTS = {'_classic_', '_classic_era_', '_ptr_', '_xptr_', '_beta_'}
 
@@ -125,12 +137,35 @@ def running_locations() -> list[str]:
         return []
 
 
+def linux_locations(home=None, mounts='/proc/mounts') -> list[pathlib.Path]:
+    """The game in the usual Wine prefixes, and on the disks mounted here. Network drives are left out: one
+    that does not answer would hold the search up."""
+    home = pathlib.Path(home or pathlib.Path.home())
+    roots = [drive / relative for prefix in PREFIXES for drive in sorted(home.glob(prefix + '/drive_c'))
+             for relative in RELATIVE]
+    try:
+        lines = pathlib.Path(mounts).read_text(encoding='utf-8', errors='surrogateescape').splitlines()
+    except OSError:
+        lines = []
+    disks = {home}
+    for fields in map(str.split, lines):
+        if len(fields) > 2 and fields[2] in LOCAL_DISKS and not fields[1].startswith('/boot'):
+            # The kernel writes a space in a folder's name as \040.
+            disks.add(pathlib.Path(re.sub(r'\\([0-7]{3})', lambda m: chr(int(m.group(1), 8)), fields[1])))
+    for disk in sorted(disks):
+        roots.extend(nested_locations(disk / 'Games'))
+        roots.extend(disk / relative for relative in RELATIVE)
+    return roots
+
+
 def common_locations() -> list[pathlib.Path]:
     roots = [pathlib.Path.cwd(), pathlib.Path(sys.executable).parent]
     roots.extend(pathlib.Path(p) for p in GAME_PATHS)
     given = os.environ.get('FF_GAME')
     if given:
         roots.insert(0, pathlib.Path(given))
+    if sys.platform.startswith('linux'):
+        roots.extend(linux_locations())
     if os.name == 'nt':
         import ctypes
         mask = ctypes.windll.kernel32.GetLogicalDrives()
@@ -140,9 +175,7 @@ def common_locations() -> list[pathlib.Path]:
                 if ctypes.windll.kernel32.GetDriveTypeW(drive) not in (2, 3):
                     continue
                 roots.extend(nested_locations(pathlib.Path(drive) / 'Games'))
-                for relative in ('World of Warcraft', 'WOW/World of Warcraft', 'Games/World of Warcraft', 'Games/WoW',
-                                 'WoW', 'Battle.net/World of Warcraft', 'Program Files/World of Warcraft',
-                                 'Program Files (x86)/World of Warcraft'):
+                for relative in RELATIVE:
                     roots.append(pathlib.Path(drive) / relative)
     return roots
 

@@ -11,6 +11,7 @@ import unittest
 from unittest.mock import patch
 
 import autostart
+import linux_desktop
 import single_instance
 import sni_tray
 
@@ -132,10 +133,10 @@ class AutostartEntryTests(unittest.TestCase):
             self.assertIn('FF_SYNC_EDITION=public', autostart.linux_command())
 
     def test_arguments_are_quoted_as_desktop_entries_read_them(self):
-        self.assertEqual(autostart._quote('/usr/bin/python3'), '/usr/bin/python3')
-        self.assertEqual(autostart._quote('/home/me/World of Warcraft/x.py'), '"/home/me/World of Warcraft/x.py"')
-        self.assertEqual(autostart._quote('a"b'), '"a\\\\"b"')
-        self.assertEqual(autostart._quote('50%'), '50%%')
+        self.assertEqual(linux_desktop.quote('/usr/bin/python3'), '/usr/bin/python3')
+        self.assertEqual(linux_desktop.quote('/home/me/World of Warcraft/x.py'), '"/home/me/World of Warcraft/x.py"')
+        self.assertEqual(linux_desktop.quote('a"b'), '"a\\\\"b"')
+        self.assertEqual(linux_desktop.quote('50%'), '50%%')
 
 
 @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux only')

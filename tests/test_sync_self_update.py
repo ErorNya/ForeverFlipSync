@@ -5,9 +5,11 @@ GitHub published. The network is faked."""
 __import__('_setup')  # this repository and the addon's test helpers on the path
 import hashlib
 import io
+import os
 import pathlib
 import subprocess
 import tempfile
+import types
 import unittest
 import urllib.error
 from unittest.mock import patch
@@ -23,9 +25,9 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def release(version, data, prerelease=False, digest=True):
-    asset = {'name': 'ForeverFlipSync.exe', 'size': len(data),
-             'browser_download_url': f'https://github.com/o/r/releases/download/v{version}/ForeverFlipSync.exe'}
+def release(version, data, prerelease=False, digest=True, name=None):
+    asset = {'name': name or self_update.ASSET, 'size': len(data),
+             'browser_download_url': f'https://github.com/o/r/releases/download/v{version}/{name or self_update.ASSET}'}
     if digest:
         asset['digest'] = 'sha256:' + sha(data)
     return {'tag_name': f'v{version}', 'prerelease': prerelease, 'assets': [asset]}
@@ -63,6 +65,13 @@ class CheckTests(unittest.TestCase):
     def test_a_source_run_uses_the_constant_and_is_not_replaced(self):
         status = self_update.check(RELEASES, False, '2.3.0', None)
         self.assertEqual(status, {'current': '2.3.0', 'release': None, 'frozen': False})
+
+    def test_each_system_has_its_own_file_and_skips_a_release_without_it(self):
+        self.assertEqual(self_update.asset_name('win32'), 'ForeverFlipSync.exe')
+        self.assertEqual(self_update.asset_name('linux', 'x86_64'), 'ForeverFlipSync-linux-x86_64')
+        other = 'ForeverFlipSync.exe' if self_update.ASSET != 'ForeverFlipSync.exe' else 'ForeverFlipSync-linux-x86_64'
+        releases = [release('2.5.0', NEW, name=other), *RELEASES]
+        self.assertEqual(self_update.check(releases, False, '1.0.0', self.exe)['release']['version'], '2.3.0')
 
     def test_check_helper_follows_the_beta_choice(self):
         fetch = lambda repo, agent: RELEASES  # noqa: E731
@@ -138,6 +147,26 @@ class DownloadTests(unittest.TestCase):
             self_update.update(self.new, self.exe, 'test', opener=self.opener(NEW[:-1]))
         self.assertEqual(self.exe.read_bytes(), OLD)
         self.assertEqual(self.leftovers(), ['ForeverFlipSync.exe'])
+
+    def test_the_copy_that_updated_itself_keeps_what_the_new_build_can_go_back_to(self):
+        self_update.update(self.new, self.exe, 'test', opener=self.opener(NEW))
+        self_update.ran_well(self.exe)  # it closes, or its first minute ends
+        self.assertEqual(self.exe.with_name(self.exe.name + '.old').read_bytes(), OLD)
+        with self.assertRaisesRegex(OSError, 'restart first'):  # and it still runs from that file
+            self_update.update(self.new, self.exe, 'test', opener=self.opener(NEW))
+        self.assertEqual(self.exe.with_name(self.exe.name + '.old').read_bytes(), OLD)
+
+    @unittest.skipIf(os.name == 'nt', 'Windows runs a file by its name')
+    def test_the_new_build_can_be_run_before_it_is_tried(self):
+        self.starts.side_effect = lambda new: self.assertTrue(os.access(new, os.X_OK))
+        self_update.update(self.new, self.exe, 'test', opener=self.opener(NEW))
+        self.assertTrue(os.access(self.exe, os.X_OK))
+
+    def test_the_running_build_reads_its_modules_from_its_own_file_after_the_swap(self):
+        archive = types.SimpleNamespace(_filename=str(self.exe))
+        with patch.dict('sys.modules', {'pyimod02_importers': types.SimpleNamespace(pyz_archive=archive)}):
+            self_update.update(self.new, self.exe, 'test', opener=self.opener(NEW))
+        self.assertEqual(pathlib.Path(archive._filename).read_bytes(), OLD)
 
     def test_an_old_build_still_running_is_not_the_fault_of_the_new_one(self):
         with patch.object(pathlib.Path, 'unlink', side_effect=PermissionError(13, 'in use')), \

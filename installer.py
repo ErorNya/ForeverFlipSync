@@ -2,7 +2,8 @@
 
 Portable mode keeps the executable and its configuration data together in the selected
 folder. Full mode installs the executable in the selected folder, keeps settings in the
-normal per-user AppData location, and adds a Start Menu shortcut plus an uninstaller.
+normal per-user location, and adds a Start Menu shortcut plus an uninstaller. On Linux that is an
+entry in the application menu, whose Uninstall action runs the program with --uninstall.
 The installer is deliberately stdlib-only so it can be bundled into the frozen helper.
 """
 
@@ -19,11 +20,15 @@ import subprocess
 import sys
 import tempfile
 
+import linux_desktop
+
 APP_NAME = "Forever Flip Sync"
 EXE_NAME = "ForeverFlipSync.exe"
+LINUX_NAME = "ForeverFlipSync"
 PORTABLE_MARKER = "ForeverFlipSync.portable.json"
 INSTALL_MANIFEST = "ForeverFlipSync.install.json"
 UNINSTALL_SCRIPT = "Uninstall-ForeverFlipSync.ps1"
+ASSETS = Path(__file__).resolve().parent / "assets"
 
 
 class InstallError(RuntimeError):
@@ -48,11 +53,22 @@ def _mode(mode: str) -> str:
 
 def _source(source: Path | str | None) -> Path:
     if source is None and not getattr(sys, "frozen", False):
-        raise InstallError("installation requires a packaged ForeverFlipSync.exe")
+        raise InstallError("installation requires a packaged Forever Flip Sync")
     path = Path(source or sys.executable).expanduser().resolve()
-    if path.suffix.lower() != ".exe" or not path.is_file() or path.is_symlink():
-        raise InstallError("installation requires a packaged ForeverFlipSync.exe")
+    if not path.is_file() or path.is_symlink() or not (path.suffix.lower() == ".exe" or _linux_program(path)):
+        raise InstallError("installation requires a packaged Forever Flip Sync")
     return path
+
+
+def _linux_program(path: Path) -> bool:
+    with path.open("rb") as handle:
+        return linux_desktop.LINUX and handle.read(4) == b"\x7fELF"
+
+
+def default_folder() -> Path:
+    if linux_desktop.LINUX:
+        return linux_desktop.data_home() / "ForeverFlipSync"
+    return Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "Programs" / "ForeverFlipSync"
 
 
 def _linked(path: Path) -> bool:
@@ -71,7 +87,7 @@ def _owned_manifest(path: Path, expected_mode: str | None = None) -> dict | None
         return None
     if expected_mode is not None and value.get("mode") != expected_mode:
         return None
-    if value.get("mode") not in ("portable", "full") or value.get("executable") != EXE_NAME:
+    if value.get("mode") not in ("portable", "full") or value.get("executable") not in (EXE_NAME, LINUX_NAME):
         return None
     return value
 
@@ -206,10 +222,12 @@ def install(mode: str, destination: Path | str, source: Path | str | None = None
     full = _owned_manifest(destination / INSTALL_MANIFEST, "full")
     portable = _owned_manifest(destination / PORTABLE_MARKER, "portable")
     previous = _owned_shortcut(full)
-    executable = destination / EXE_NAME
+    linux = source_path.suffix.lower() != ".exe"
+    program = LINUX_NAME if linux else EXE_NAME
+    executable = destination / program
     if _linked(executable) or (executable.exists() and not (full or portable)):
-        raise InstallError(f"refusing to replace an unowned file: {EXE_NAME}")
-    pending = destination / (EXE_NAME + ".new")
+        raise InstallError(f"refusing to replace an unowned file: {program}")
+    pending = destination / (program + ".new")
     if pending.exists() or _linked(pending):
         raise InstallError(f"temporary executable already exists: {pending.name}")
     if mode == "portable":
@@ -218,7 +236,7 @@ def install(mode: str, destination: Path | str, source: Path | str | None = None
             raise InstallError("refusing to use a portable data symlink")
         data.mkdir(exist_ok=True)
 
-    manifest = {"application": APP_NAME, "mode": mode, "executable": EXE_NAME}
+    manifest = {"application": APP_NAME, "mode": mode, "executable": program}
     shortcut = uninstaller = None
     # Stage beside the destination so all renames stay on one volume. Replace
     # the executable last. A failed upgrade restores the previous mode as well.
@@ -226,12 +244,13 @@ def install(mode: str, destination: Path | str, source: Path | str | None = None
         stage = Path(work)
         saved, added = {}, []
         try:
-            shutil.copy2(source_path, stage / EXE_NAME)
+            shutil.copy2(source_path, stage / program)
+            if linux:
+                (stage / program).chmod(0o755)
+            name = PORTABLE_MARKER if mode == "portable" else INSTALL_MANIFEST
             if mode == "portable":
                 manifest["data"] = "data"
-                name = PORTABLE_MARKER
-            else:
-                name = INSTALL_MANIFEST
+            elif not linux:
                 uninstaller = destination / UNINSTALL_SCRIPT
                 (stage / UNINSTALL_SCRIPT).write_text(_uninstaller(destination), encoding="utf-8-sig")
                 shortcut = previous
@@ -252,7 +271,7 @@ def install(mode: str, destination: Path | str, source: Path | str | None = None
                 if (stage / filename).exists():
                     (stage / filename).replace(target)
                     added.append(target)
-            os.replace(stage / EXE_NAME, executable)
+            os.replace(stage / program, executable)
         except (OSError, InstallError) as error:
             for target in added:
                 target.unlink(missing_ok=True)
@@ -263,7 +282,41 @@ def install(mode: str, destination: Path | str, source: Path | str | None = None
             raise InstallError(f"could not install Sync in {destination}. {error}") from error
     if mode == "portable" and previous:
         previous.unlink(missing_ok=True)
+    if linux:
+        if mode == "portable":
+            linux_desktop.remove_menu(executable)
+        elif make_shortcut:
+            try:
+                shortcut = linux_desktop.add_menu(executable, ASSETS)
+            except OSError:
+                pass  # The GUI warns when the menu entry could not be created.
     return InstallResult(mode, destination, executable, shortcut, uninstaller)
+
+
+def uninstall(executable: Path | str | None = None) -> list[Path]:
+    """Removes an installed Linux copy: the program, its manifest, its menu entry and icon, and its start at
+    login. The settings stay, and so does anything else in the folder. Returns what was removed."""
+    import autostart
+
+    if executable is None and not getattr(sys, "frozen", False):
+        raise InstallError("this is a run from the sources, which was not installed")
+    executable = Path(executable or sys.executable).resolve()
+    manifest = executable.with_name(INSTALL_MANIFEST)
+    if executable.name != LINUX_NAME or _owned_manifest(manifest, "full") is None:
+        raise InstallError("this copy was not installed; delete its file to remove it")
+    if autostart.starts(executable):
+        autostart.disable()
+    linux_desktop.remove_menu(executable)
+    removed = []
+    for path in (executable, *(executable.with_name(LINUX_NAME + end) for end in (".old", ".starts", ".bad")), manifest):
+        if path.is_file() and not _linked(path):
+            path.unlink()
+            removed.append(path)
+    try:
+        executable.parent.rmdir()
+    except OSError:  # other files are kept in it
+        pass
+    return removed
 
 
 def portable_data_dir(executable: Path | str | None = None) -> Path | None:

@@ -1,4 +1,5 @@
-"""Updates Forever Flip Sync itself from the GitHub releases (ForeverFlipSync.exe beside the addon zip).
+"""Updates Forever Flip Sync itself from the GitHub releases (ForeverFlipSync.exe beside the addon zip, and
+ForeverFlipSync-linux-x86_64 for Linux). Each system looks only at the releases that carry its own file.
 
 Every release carries the helper built from the same tag, and GitHub publishes the SHA-256 of each
 file. The running build's own version is found by its SHA-256 among the releases: the version
@@ -11,7 +12,7 @@ SHA-256 is the one GitHub published, and can be cancelled while it downloads. It
 running program be overwritten, but it can be renamed: install() renames the running file to
 ForeverFlipSync.exe.old and moves the new one in its place, putting the old one back when that
 fails. The new build runs from the next start; the .old file is removed then. The settings live in
-the helper's config folder (%APPDATA%) and are not touched.
+the helper's config folder (%APPDATA%, ~/.config on Linux) and are not touched.
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ import hashlib
 import json
 import os
 import pathlib
+import platform
 import subprocess
 import sys
 import tempfile
@@ -27,7 +29,17 @@ import urllib.request
 
 import addon_update
 
-ASSET = "ForeverFlipSync.exe"
+WINDOWS_ASSET = "ForeverFlipSync.exe"
+
+
+def asset_name(system: str = sys.platform, machine: str | None = None) -> str:
+    """The release file for this system. The names stay: every installed Sync looks for its own."""
+    if system.startswith("linux"):
+        return f"ForeverFlipSync-linux-{machine or platform.machine() or 'x86_64'}"
+    return WINDOWS_ASSET
+
+
+ASSET = asset_name()
 MAX_EXE = 200 * 1024 * 1024
 CHUNK = 256 * 1024
 START_LIMIT = 120  # seconds; an antivirus may read the whole new file first
@@ -154,11 +166,26 @@ def check_starts(new: pathlib.Path) -> None:
     raise addon_update.UpdateError(f"the new Sync did not pass its start check on this PC, so this one keeps running ({reason})")
 
 
+def _read_modules_from(program: pathlib.Path) -> None:
+    """A packaged build opens its own file by name for each module it has not loaded yet. After the swap that
+    name is the new build, whose modules lie elsewhere in the file, so the running one goes on in `program`."""
+    try:
+        from pyimod02_importers import pyz_archive
+        pyz_archive._filename = str(program)
+    except (ImportError, AttributeError):  # a run from the sources
+        pass
+
+
+_replaced: set[pathlib.Path] = set()  # the files this process put a new build in place of
+
+
 def install(exe: pathlib.Path, new: pathlib.Path) -> pathlib.Path:
     """Puts the checked `new` file in place of the running `exe`; returns the kept .old file."""
     exe, new = pathlib.Path(exe), pathlib.Path(new)
     old = exe.with_name(exe.name + ".old")
     try:
+        if exe in _replaced:  # this process runs from the .old file, which only Windows keeps from deletion
+            raise PermissionError(f"{old} is running")
         old.unlink()
     except FileNotFoundError:
         pass
@@ -170,6 +197,8 @@ def install(exe: pathlib.Path, new: pathlib.Path) -> pathlib.Path:
     except OSError:
         old.rename(exe)  # put the running build back
         raise
+    _replaced.add(exe)
+    _read_modules_from(old)
     return old
 
 
@@ -177,7 +206,7 @@ RUNS_WELL = 60  # seconds with its window open, after which a new build has prov
 
 
 def starting(exe: pathlib.Path | None) -> bool:
-    """Counts the starts of a new build until cleanup() says it ran well. At the third one both before it
+    """Counts the starts of a new build until ran_well() is called. At the third one both before it
     broke off, so the previous build is put back; True then: start `exe` again and end this one."""
     if exe is None:
         return False
@@ -202,6 +231,13 @@ def starting(exe: pathlib.Path | None) -> bool:
         return False  # a folder that cannot be written: the new build simply goes on
 
 
+def ran_well(exe: pathlib.Path | None) -> None:
+    """The running build works. One that has just put a newer build in its place says nothing about that one,
+    which still needs the .old file to go back to."""
+    if exe not in _replaced:
+        cleanup(exe)
+
+
 def cleanup(exe: pathlib.Path | None) -> None:
     """Removes what an update left behind; called once the running build has shown it works."""
     if exe is None:
@@ -219,6 +255,11 @@ def update(release: dict, exe: pathlib.Path, agent: str, opener=urllib.request.u
     new = exe.with_name(exe.name + ".new")
     download(release, new, agent, opener=opener, cancelled=cancelled, progress=progress)
     try:
+        if os.name != "nt":
+            try:
+                new.chmod(0o755)  # a downloaded file is not a program on Linux until it is marked as one
+            except OSError:  # a disk without these marks; the start check has the last word
+                pass
         check_starts(new)
         if cancelled():
             raise Cancelled()

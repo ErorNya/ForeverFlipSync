@@ -4,7 +4,8 @@
 
 ## Forever Flip 0x38 + Sync 0xAF
 
-The [addon](https://github.com/ErorNya/ForeverFlip) and its Windows helper share version `3.8.0`.
+The [addon](https://github.com/ErorNya/ForeverFlip) and its helper share version `3.8.0`. The stable
+release has the helper for Windows; releases after `3.9.0-beta.3` also have it for [Linux](#linux).
 The public download gets **up to seven days of site prices** without an
 account. Only GitHub scan sharing needs a sign-in. There is no site sign-in, private journal or
 listing upload, plan download or 30-day site feed in the public app.
@@ -118,10 +119,10 @@ If a saved installation moves, the game picker offers detected clients of the sa
 Choose the new folder before syncing. Sync never switches from Forever to Retail on its own.
 An explicit command-line or environment path takes priority and is never replaced automatically.
 
-Players download `ForeverFlipSync.exe` from the
+Players download `ForeverFlipSync.exe`, or `ForeverFlipSync-linux-x86_64` on Linux, from the
 [Forever Flip releases](https://github.com/ErorNya/ForeverFlip/releases). Sync and the addon share a
-version number: the addon's release tags both repositories, and the addon's release workflow builds the
-exe from this repository at the same tag.
+version number: the addon's release tags both repositories, and the addon's release workflow builds both
+files from this repository at the same tag.
 
 ### Installing Sync
 
@@ -148,6 +149,30 @@ use a destination separate from the running executable's folder.
 
 The installer recognises an existing copy by `ForeverFlipSync.portable.json` or
 `ForeverFlipSync.install.json`. It stages the new executable before replacing the old one.
+
+### Linux
+
+`ForeverFlipSync-linux-x86_64` is one file that needs no Python. It runs on 64-bit distributions with
+glibc 2.35 or newer, such as Ubuntu 22.04, Debian 12, Fedora 36 and later ones. Its window needs X11
+or XWayland. Allow it to run in its properties or in a terminal, then start it:
+
+```sh
+chmod +x ForeverFlipSync-linux-x86_64
+./ForeverFlipSync-linux-x86_64
+```
+
+- **Install Sync…** under **Settings** copies it to `~/.local/share/ForeverFlipSync` and adds Forever Flip
+  Sync to the application menu. `--install full` does the same from a terminal. Quit the first copy from
+  the tray and start the installed one. Settings are in `~/.config/ForeverFlipSync` either way.
+- **The game** is looked for in the prefixes of Wine, Lutris, Faugus, Bottles, Heroic and Steam and on
+  mounted local disks. When Sync finds several copies, choose yours under **Game**.
+- **Updates** work as on Windows: **Download** next to **Sync app**, or **Auto-update Sync** under
+  Settings. Sync compares the SHA-256 with GitHub's, tries whether the new file starts, puts it in place
+  and restarts. If the new version stops twice within its first minute, the previous one comes back.
+- **Keep in tray on close** and **Start in tray at login** need a desktop that shows tray icons: KDE
+  Plasma, Xfce, Cinnamon, or GNOME with the AppIndicator extension.
+- **To remove it**, quit Sync from the tray and choose **Uninstall** in the right-click menu of its menu
+  entry, or run `~/.local/share/ForeverFlipSync/ForeverFlipSync --uninstall`. Your settings stay.
 
 ### Backups and removal
 
@@ -207,10 +232,12 @@ working. The site address is unchanged.
 | `diagnostics.py` | The zip for a bug report and the link to the filled-in form |
 | `saves_backup.py` | Daily copies of `ForeverFlip.lua`, off until switched on |
 | `schema.py` | Numbered upgrades of the settings and state files |
-| `profiles.py`, `autostart.py`, `single_instance.py` | Several game copies, start with Windows, one running copy |
+| `profiles.py`, `autostart.py`, `single_instance.py` | Several game copies, start at login, one running copy |
+| `self_update.py`, `installer.py` | Sync's own updates with the way back, the installer and uninstaller |
+| `linux_desktop.py`, `sni_tray.py` | Linux: menu entry and icon, scale, light or dark theme, tray icon |
 | `aggregate.py` | The aggregator, run by the data repository's workflow |
 | `assets/` | The design system "Quiet Terminal 2.0", `theme/` tokens, `icons/` SVG, `app/` and `tray/` icons, `textures/`, `winter/` and `app-icon.ico` |
-| `tools/build_sync_helper.py` | Builds `ForeverFlipSync.exe` with PyInstaller and self-tests the frozen build |
+| `tools/build_sync_helper.py` | Builds the packaged Sync for the system it runs on with PyInstaller and self-tests it |
 | `tools/sign_sync_helper.py` | Signs a copy or verifies a remotely signed release on Windows |
 
 ## Development
@@ -235,18 +262,17 @@ Four test files run at once, each in a process of its own. `FF_JOBS=1` runs them
 `git config core.hooksPath .githooks` runs `tools/check.py` before each commit on both systems. The
 hook uses `FF_SYNC_PYTHON` when set, then the workspace's `..\.tools\python\Scripts\python.exe`, then
 `python3` or `python`, whichever has lupa and pyflakes. On Linux the tests that need Tk run under
-a desktop session or `xvfb-run -a`, as CI does. Five tests need the Windows build tools (PyInstaller,
-the version resource, one-copy start) and are skipped elsewhere: run them on Windows or in CI before a
-release.
+a desktop session or `xvfb-run -a`, as CI does. A few tests need Windows or PyInstaller and are skipped
+elsewhere: CI runs them on both systems before a release.
 
 Running from source defaults to the maintainer build. Set `FF_SYNC_EDITION=public` to test the
 player edition from source. The packaged app reads its bundled edition even if this variable is set.
 Run `python foreverflip_sync.py` for the window; on Linux add `--gui`, because without it the app
-keeps syncing in the console there. On Linux Sync keeps its settings in `~/.config/ForeverFlipSync`
-and finds the game through `FF_GAME` or the folder chosen in the window. Keep in tray on close and
-Start in tray at login work there too: the icon is a StatusNotifierItem over D-Bus (`sni_tray.py`,
-through jeepney), which KDE Plasma, Xfce, Cinnamon and GNOME with the AppIndicator extension show, and
-the start at login is `~/.config/autostart/forever-flip-sync.desktop`. The build stays Windows-only.
+keeps syncing in the console there. The packaged file opens its window on both. On Linux the tray icon is a
+StatusNotifierItem over D-Bus (`sni_tray.py`, through jeepney) and the start at login is
+`~/.config/autostart/forever-flip-sync.desktop`. A run from the sources never replaces itself: the window
+links to the release instead. The Python that uv downloads has a Tk without Xft, so its window shows X11's
+bitmap font; the distribution's Python and the packaged file show the desktop's fonts.
 `python foreverflip_sync.py --self-test` checks the window and TLS offline on either system. Use `--once` for one pass or `--console --upload`
 for continuous sharing. For a single pass without uploading scans, private journal entries or listings,
 run `python foreverflip_sync.py --once --download-only`. A linked account still receives prices
@@ -259,7 +285,7 @@ For a paired CI run, dispatch the Sync CI workflow on the candidate branch with 
 `addon_ref` input set to the matching addon commit SHA. Leaving it blank tests against
 the default addon branch. CI builds a test executable without signing or publishing it.
 
-Build the two Windows executables into separate folders. The `full` build is the maintainer's
+Build the two editions into separate folders. The `full` build is the maintainer's
 private Sync with the linked-site account features. The `public` build is the player download and
 the only one that the release workflow publishes. Signing is required for future stable releases,
 while `v3.6.0`, `v3.7.0` and `v3.8.0` were each approved unsigned as a documented exception. The full build does
@@ -273,6 +299,10 @@ python tools/build_sync_helper.py --edition full --output dist/full
 # The release Sync
 python tools/build_sync_helper.py --edition public --output dist
 ```
+
+The same commands on Linux build `ForeverFlipSync-linux-x86_64`. Use the distribution's Python with its Tk
+(`python3-tkinter` or `python3-tk`). That file runs only where glibc is as new as on the computer that
+built it, so the release is built on Ubuntu 22.04. CI keeps its Linux file for seven days to try before a release.
 
 Omitting `--output` keeps the same separation: `public` goes to `dist`, while `full` goes to
 `dist/full`. The build checks the Windows version resource, bundled licenses and offline self-test.
@@ -296,7 +326,7 @@ Clearly identify modifications and their dates. Submit code only when you can li
 these terms. Third-party components retain the permissions described in
 [the notices](THIRD_PARTY_NOTICES.md). No trademark license or endorsement is implied.
 
-The Windows package includes dependency licenses. To read them, choose a new directory
+The packaged programs include dependency licenses. To read them, choose a new directory
 under an existing writable parent. No account, game installation or network is needed.
 
 ```powershell

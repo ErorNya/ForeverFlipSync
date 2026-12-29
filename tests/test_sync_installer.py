@@ -278,13 +278,15 @@ class InstallerTests(unittest.TestCase):
                 with self.assertRaises(installer.InstallError):
                     installer._start_menu_shortcut(Path(temp) / installer.EXE_NAME)
 
-    def test_helper_cli_routes_install_mode_and_requires_destination(self):
+    def test_helper_cli_routes_install_mode_and_asks_where_a_portable_copy_goes(self):
         result = installer.InstallResult('portable', Path('out'), Path('out') / installer.EXE_NAME, None, None)
         with patch.object(helper.installer, 'install', return_value=result) as install, \
                 patch.object(helper, 'log'):
             self.assertEqual(helper.main(['--install', 'portable', '--destination', 'out']), 0)
-        install.assert_called_once_with('portable', Path('out'))
-        self.assertEqual(helper.main(['--install', 'full']), 2)
+            self.assertEqual(helper.main(['--install', 'full']), 0)
+            self.assertEqual(helper.main(['--install', 'portable']), 2)
+        self.assertEqual([call.args for call in install.call_args_list],
+                         [('portable', Path('out')), ('full', installer.default_folder())])
 
 
 if __name__ == '__main__':

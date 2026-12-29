@@ -17,13 +17,14 @@ The game gives addons no network access, so this small program runs next to the 
    testers also get the pre-releases. See addon_update.py.
 
 Usage:
-    python foreverflip_sync.py                 # desktop window on Windows
+    python foreverflip_sync.py                 # desktop window on Windows (add --gui on Linux)
     python foreverflip_sync.py --once          # one sync, then exit
     python foreverflip_sync.py --download-only # never upload
     python foreverflip_sync.py --console --upload # share scans from the command line
     ForeverFlipSync.exe --setup               # choose a mode and folder offline
     ForeverFlipSync.exe --install portable --destination FOLDER # install beside its data
     ForeverFlipSync.exe --install full --destination FOLDER # install with AppData settings
+    ForeverFlipSync --uninstall               # Linux: remove the installed copy, keep the settings
 
 Choose Data sources → GitHub → Sign in or run --login in a console (GitHub's device flow:
 enter the code shown at github.com/login/device). The token is kept encrypted for this Windows user.
@@ -67,6 +68,7 @@ import single_instance  # noqa: E402
 import sync_log  # noqa: E402
 import tls  # noqa: E402
 import installer  # noqa: E402
+import linux_desktop  # noqa: E402
 import edition  # noqa: E402
 
 # The release this helper ships with; `devflow.py release` writes it with the addon's version.
@@ -1426,8 +1428,10 @@ def arguments(argv=None):
     setup.add_argument("--setup", action="store_true", help="open the offline installation window")
     setup.add_argument("--install", choices=("portable", "full"), metavar="MODE",
                        help="install this packaged helper as portable or full")
+    setup.add_argument("--uninstall", action="store_true",
+                       help="remove this installed copy and its menu entry (Linux; the settings stay)")
     parser.add_argument("--destination", type=pathlib.Path, metavar="FOLDER",
-                        help="destination for --install")
+                        help="destination for --install; full has a default one")
     return parser.parse_args(argv)
 
 
@@ -1450,6 +1454,13 @@ def runtime_check(check_gui=True, check_network=False):
         try:
             if sync_gui.Images(root, sync_gui.Scale(root)).app_icon(32) is None:
                 raise RuntimeError(f'The window images are missing from {sync_gui.ASSETS}')
+            if linux_desktop.LINUX and getattr(sys, 'frozen', False):
+                if root.tk.call('tk::pkgconfig', 'get', 'fontsystem') != 'xft':
+                    raise RuntimeError("This Tk has only X11's bitmap fonts. Build with a Python whose Tk has Xft, "
+                                       "such as the distribution's; the ones uv downloads lack it")
+                import sni_tray
+                if sni_tray.open_dbus_connection is None:
+                    raise RuntimeError('The tray icon needs jeepney')
             root.update_idletasks()
             import smooth
             if getattr(sys, 'frozen', False):
@@ -1491,7 +1502,15 @@ def export_licenses(target):
             handle.write(data)
 
 
+def opens_window(args) -> bool:
+    """Whether this start is the window's. The packaged file opens it without being asked to, on every system;
+    a run from the sources on Linux stays in the console unless --gui is given."""
+    console = (args.site_prices or args.once or args.console or args.update_addon or args.login or args.logout)
+    return not console and (args.gui or args.tray or os.name == "nt" or bool(getattr(sys, "frozen", False)))
+
+
 def main(argv=None) -> int:
+    linux_desktop.settle()
     if argv is None and len(sys.argv) == 1 and getattr(sys, 'frozen', False):
         if pathlib.Path(sys.executable).name.lower() == 'foreverflipsyncsetup.exe':
             argv = ['--setup']
@@ -1503,9 +1522,14 @@ def main(argv=None) -> int:
     if args.setup:
         import sync_gui
         return sync_gui.launch_setup()
+    if args.uninstall:
+        import sync_gui
+        return sync_gui.uninstall()
     if args.install:
+        if args.destination is None and args.install == "full":
+            args.destination = installer.default_folder()
         if args.destination is None:
-            print("--destination is required with --install", file=sys.stderr)
+            print("--destination is required with --install portable", file=sys.stderr)
             return 2
         try:
             result = installer.install(args.install, args.destination)
@@ -1532,9 +1556,7 @@ def main(argv=None) -> int:
         else:
             log(json.dumps(result))
         return 0 if result['ok'] else 1
-    window = (not (args.site_prices or args.once or args.console or args.update_addon or args.login or args.logout)
-              and (args.gui or args.tray or os.name == "nt"))
-    if window or args.login or args.logout:
+    if opens_window(args) or args.login or args.logout:
         return _logged(args)  # the window takes the lock itself; signing in or out writes no state
     # A console run shares config.json and the state with the window: two copies uploaded every scan
     # twice and wrote the same temporary files at once. Only one copy runs, as the window does.
@@ -1563,15 +1585,14 @@ def _logged(args, instance=None) -> int:
 
 def _main(args, instance=None) -> int:
     folder = config_dir()
-    windowed = not args.site_prices and not args.once and not args.console and (
-        args.gui or args.tray or os.name == "nt")
+    windowed = opens_window(args)
     try:
         config = load_json(folder / "config.json", {})
     except OSError as exc:
         text = (f"Sync cannot read its settings now ({describe(exc)}). Another program may be using the file. "
                 "Nothing was changed. Start Sync again in a moment.")
         log(text)
-        if windowed and not (args.login or args.logout or args.update_addon):
+        if windowed:
             import sync_gui
             sync_gui.tell(text)
         return 1
@@ -1605,6 +1626,9 @@ def _main(args, instance=None) -> int:
             "Settings > Applications > Authorized GitHub Apps.")
         return 0
     if windowed:
+        if linux_desktop.LINUX and not os.environ.get("DISPLAY"):
+            log("Sync's window needs a desktop with X11 or XWayland. Without one, run Sync with --console.")
+            return 1
         import sync_gui
         return sync_gui.launch(args, config, folder, sys.modules[__name__])
     try:

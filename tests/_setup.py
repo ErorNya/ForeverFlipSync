@@ -38,6 +38,9 @@ import tempfile
 
 _APPDATA = tempfile.mkdtemp(prefix='ffsync-tests-')
 os.environ['APPDATA'] = _APPDATA
+# The same for the application menu and the start at login on Linux.
+os.environ['XDG_DATA_HOME'] = os.path.join(_APPDATA, 'share')
+os.environ['XDG_CONFIG_HOME'] = os.path.join(_APPDATA, 'config')
 atexit.register(shutil.rmtree, _APPDATA, True)
 
 # Keep the default website controls deterministic when a developer has opted out in their shell.

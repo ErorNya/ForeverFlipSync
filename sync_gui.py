@@ -28,6 +28,7 @@ import diagnostics
 import edition
 import github_login
 import installer
+import linux_desktop
 import site_link
 import single_instance
 import smooth
@@ -95,7 +96,7 @@ class Scale:
     """Pixel sizes of the design (in DIPs, 1/96 inch) for this screen."""
 
     def __init__(self, root):
-        self.k = max(1.0, root.winfo_fpixels('1i') / 96.0)
+        self.k = max(1.0, root.winfo_fpixels('1i') / 96.0, (linux_desktop.dpi() or 96) / 96.0)
 
     def __call__(self, n):
         return int(round(n * self.k))
@@ -205,21 +206,26 @@ def measure(font, text):
 
 
 def fonts(root, s):
-    """The type of the design in pixels: Segoe UI, 11-13 DIP for labels and text, 23 for the wordmark."""
+    """The type of the design in pixels: Segoe UI, 11-13 DIP for labels and text, 23 for the wordmark. Without
+    it, on Linux, the desktop's own sans and monospace fonts, with bold for the semibold they rarely have."""
     families = set(tkfont.families(root))
-    base = 'Segoe UI' if 'Segoe UI' in families else 'TkDefaultFont'
+
+    def own(name):
+        return tkfont.nametofont(name, root=root).actual('family')
+    base = 'Segoe UI' if 'Segoe UI' in families else own('TkDefaultFont')
     semi = 'Segoe UI Semibold' if 'Segoe UI Semibold' in families else base
-    mono = 'Consolas' if 'Consolas' in families else 'TkFixedFont'
+    mono = 'Consolas' if 'Consolas' in families else own('TkFixedFont')
+    strong = ('bold',) if linux_desktop.LINUX and semi == base else ()
 
     def px(n):
         return -max(1, s(n))
     return {
         'wordmark': (base, px(23), 'bold'),
         'product': (base, px(15), 'bold'), 'caption': (base, px(10)),
-        'status': (semi, px(12)), 'heading': (base, px(13), 'bold'),
-        'body': (base, px(13)), 'bold': (semi, px(13)), 'hint': (base, px(12)),
-        'button': (semi, px(13)), 'switch': (base, px(13)), 'link': (semi, px(13)),
-        'source': (semi, px(14)), 'column': (semi, px(12)),
+        'status': (semi, px(12), *strong), 'heading': (base, px(13), 'bold'),
+        'body': (base, px(13)), 'bold': (semi, px(13), *strong), 'hint': (base, px(12)),
+        'button': (semi, px(13), *strong), 'switch': (base, px(13)), 'link': (semi, px(13), *strong),
+        'source': (semi, px(14), *strong), 'column': (semi, px(12), *strong),
         'foot': (base, px(12)), 'code': (mono, px(22), 'bold'), 'log': (mono, px(12)),
     }
 
@@ -998,8 +1004,7 @@ class InstallDialog:
         self.running = False
         self.answers = queue.Queue()
         source = self_update.running_executable()
-        base = pathlib.Path(os.environ.get('LOCALAPPDATA') or pathlib.Path.home())
-        self.defaults = {'full': base / 'Programs' / 'ForeverFlipSync',
+        self.defaults = {'full': installer.default_folder(),
                          'portable': (source.parent if source else pathlib.Path.home()) / 'ForeverFlipSync'}
         self.mode = tk.StringVar(window, 'full')
         self.path = tk.StringVar(window, str(self.defaults['full']))
@@ -1015,10 +1020,14 @@ class InstallDialog:
         tk.Label(body, text='Install Forever Flip Sync', font=f['product'], fg=C.text, bg=C.panel).pack(anchor='w')
         self.inputs = []
         for key, title, detail in (
-                ('full', 'Full installation', 'Keep settings in Windows AppData. Add a Start menu shortcut and uninstaller.'),
+                ('full', 'Full installation',
+                 'Keep settings in ~/.config. Add Sync to the application menu, with Uninstall on its right-click menu.'
+                 if linux_desktop.LINUX else
+                 'Keep settings in Windows AppData. Add a Start menu shortcut and uninstaller.'),
                 ('portable', 'Portable', 'Keep settings in the data folder beside the app. No shortcuts.')):
             option = tk.Radiobutton(body, text=title, variable=self.mode, value=key, command=self.change_mode,
                                     font=f['bold'], bg=C.panel, fg=C.text, selectcolor=C.surface,
+                                    highlightbackground=C.panel, highlightcolor=C.accent,
                                     activebackground=C.panel, activeforeground=C.accent_text, cursor='hand2')
             option.pack(anchor='w', pady=(s(12), 0))
             self.inputs.append(option)
@@ -1077,7 +1086,9 @@ class InstallDialog:
             return
         mode, destination = self.mode.get(), pathlib.Path(self.path.get().strip())
         if not destination.is_absolute() or destination == destination.parent:
-            self.note.configure(text='Choose a folder with a full path, including the drive.', fg=C.danger)
+            self.note.configure(text='Choose a folder with a full path, such as /home/you/Apps/ForeverFlipSync.'
+                                if linux_desktop.LINUX else 'Choose a folder with a full path, including the drive.',
+                                fg=C.danger)
             return
         self.controls(False)
         self.note.configure(text='Installing Sync…', fg=C.accent_text)
@@ -1105,7 +1116,8 @@ class InstallDialog:
         self.cancel.configure(text='Done')
         self.cancel.state(['!disabled'])
         hint = 'Open' if self.standalone else 'Quit this copy from the tray, then open'
-        warning = ' No Start menu shortcut was created.' if answer.mode == 'full' and not answer.shortcut else ''
+        menu = 'menu entry' if linux_desktop.LINUX else 'Start menu shortcut'
+        warning = f' No {menu} was created.' if answer.mode == 'full' and not answer.shortcut else ''
         self.note.configure(text=f'Installed.{warning} {hint} {answer.executable}', fg=C.warning if warning else C.success)
 
 
@@ -1427,7 +1439,7 @@ class SyncWindow:
         if not autostart.available():
             self.autostart_button.state(['disabled'])
         elif self.autostart_on.get() and not getattr(self, 'built', False) and autostart.refresh():
-            self.core.log('Start with Windows now starts this copy of the helper.')  # moved or updated: point here
+            self.core.log(f'{autostart.LABEL} now starts this copy of Sync.')  # moved or updated: point here
         self.built = True
 
         settings.line()
@@ -2097,14 +2109,23 @@ class SyncWindow:
             self.helper_link.pack(side='left', padx=(self.s(8), 0))
         else:
             self.helper_text.set(f'{current} (sources) — {named}{beta} is out')
+            if self.release_page():
+                self.helper_link.configure(text='Open release')
+                self.helper_link.pack(side='left', padx=(self.s(8), 0))
         self.auto_update_sync()
         if not self.helper_running:
             self.notify_sync_out(release)
 
+    def release_page(self):
+        """The release's page for a run from the sources, which has no file to replace."""
+        page = str((self.helper_release or {}).get('page') or '')
+        return page if self_update.running_executable() is None and page.startswith('https://github.com/') else None
+
     def notify_sync_out(self, release):
         beta = ' (beta)' if release.get('beta') else ''
         self.notify_release('sync', release['version'], f'Forever Flip Sync {addon_update.sync_brand(release["version"])}{beta} '
-                            'is out. Open Sync and click Download in GitHub updates.')
+                            f'is out. Open Sync and click {"Open release" if self.release_page() else "Download"} '
+                            'in GitHub updates.')
 
     def helper_action(self):
         if self.helper_restart:
@@ -2114,6 +2135,8 @@ class SyncWindow:
             self.helper_cancel = True  # Cancel while it downloads
             return
         release, exe = self.helper_release, self_update.running_executable()
+        if self.release_page():
+            webbrowser.open(self.release_page())
         if not release or exe is None:
             return
         if edition.FULL:
@@ -2244,8 +2267,8 @@ class SyncWindow:
             menu.add_separator()
         menu.add_command(label='Add a game folder…', command=self.choose_game)
         if self.game:
-            if hasattr(os, 'startfile'):
-                menu.add_command(label='Open the game folder', command=lambda: os.startfile(str(self.game)))
+            show = getattr(os, 'startfile', linux_desktop.open_folder)
+            menu.add_command(label='Open the game folder', command=lambda: show(str(self.game)))
             many = len(self.config.get('installs') or []) > 1
             menu.add_command(label='Remove from the list', command=self.remove_install,
                              state='normal' if many else 'disabled')
@@ -3029,7 +3052,7 @@ def _set_dpi_awareness():
 def launch_setup():
     """Choose an install folder offline without starting game discovery or Sync."""
     _set_dpi_awareness()
-    root = tk.Tk()
+    root = new_root()
     images = window_icons(root, Images(root, Scale(root)))
     dialog = InstallDialog(root, standalone=True)
     dialog.icons = images
@@ -3037,12 +3060,38 @@ def launch_setup():
     return 0
 
 
-def tell(text):
-    """A message from a start that opens no window."""
-    root = tk.Tk()
+def new_root():
+    """The program's window. Its class ties it to the menu entry on Linux, so the panel shows Sync's name and
+    icon instead of "Tk"."""
+    return tk.Tk(className=linux_desktop.APP.capitalize()) if linux_desktop.LINUX else tk.Tk()
+
+
+def tell(text, ask=False):
+    """A message from a start that opens no window, or a question: True when the answer is yes."""
+    root = new_root()
     root.withdraw()
-    messagebox.showinfo(PRODUCT, text, parent=root)
+    answer = (messagebox.askyesno if ask else messagebox.showinfo)(PRODUCT, text, parent=root)
     root.destroy()
+    return answer
+
+
+def uninstall():
+    """The menu entry's Uninstall."""
+    instance = single_instance.Instance()
+    try:
+        if not instance.first:
+            tell('Sync is running. Quit it from its tray icon first, then uninstall it.')
+            return 1
+        if not tell('Remove Forever Flip Sync from this computer? Your settings and downloaded prices stay.', ask=True):
+            return 0
+        installer.uninstall()
+        tell('Forever Flip Sync was removed.')
+        return 0
+    except (installer.InstallError, OSError) as error:
+        tell(f'Could not uninstall Sync: {error}')
+        return 1
+    finally:
+        instance.close()
 
 
 def launch(args, config, folder, core):
@@ -3062,14 +3111,14 @@ def launch(args, config, folder, core):
         subprocess.Popen([str(exe), *sys.argv[1:]], close_fds=True,
                          env={**os.environ, 'PYINSTALLER_RESET_ENVIRONMENT': '1'})
         return 0
-    root = tk.Tk()
+    root = new_root()
     root.report_callback_exception = sync_log.window_error
     window = SyncWindow(root, args, config, pathlib.Path(folder), core)
     window.instance = instance
-    root.after(self_update.RUNS_WELL * 1000, lambda: self_update.cleanup(exe))
+    root.after(self_update.RUNS_WELL * 1000, lambda: self_update.ran_well(exe))
     try:
         root.mainloop()
-        self_update.cleanup(exe)  # closed by the player, not by a fault
+        self_update.ran_well(exe)  # closed by the player, not by a fault
     finally:
         window.instance.close()  # a new one after a restart that failed
         core.LOG_SINK = None

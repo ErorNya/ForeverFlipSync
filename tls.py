@@ -8,8 +8,8 @@ which leads to a root that expired in 2024, and never fetched the current one.
 
 Each HTTPS request is tried with up to two fully checked connections, in this order:
 
-1. OpenSSL with the Windows roots plus Mozilla's public roots (certifi), so the current Let's
-   Encrypt and Sectigo roots are there even when Windows never fetched them;
+1. OpenSSL with the Windows roots (on Linux the distribution's) plus Mozilla's public roots (certifi),
+   so the current Let's Encrypt and Sectigo roots are there even when Windows never fetched them;
 2. Windows' own certificate check (truststore), which fetches missing roots as the browser's
    system does and trusts what the PC's administrator or antivirus added to Windows.
 
@@ -55,8 +55,23 @@ class CertificateProblem(ssl.SSLCertVerificationError):
         return self.message
 
 
+LINUX = sys.platform.startswith("linux")
+# Where the Linux distributions keep their list of trusted roots: Fedora, Debian and Arch, openSUSE.
+LINUX_ROOTS = ("/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem", "/etc/ssl/certs/ca-certificates.crt",
+               "/etc/ssl/ca-bundle.pem")
+
+
 def bundled_context() -> ssl.SSLContext:
     context = ssl.create_default_context()
+    if LINUX:
+        # The packaged OpenSSL looks where the distribution it was built on keeps them, so a root that a
+        # company or an antivirus added to this computer was not seen.
+        for bundle in LINUX_ROOTS:
+            try:
+                context.load_verify_locations(cafile=bundle)
+                break
+            except OSError:  # not this distribution's, or not a list; ssl.SSLError is one too
+                pass
     try:
         import certifi
         context.load_verify_locations(cafile=certifi.where())
@@ -205,10 +220,16 @@ def diagnose(host: str, port: int, error: BaseException | None, probe_fn=None, n
         server_time, cert = None, None
     if server_time is not None and abs(now - server_time) > CLOCK_SLACK:
         return (f"this PC's clock says {_day(now)}, but the server says {_day(server_time)}, so every "
-                "secure site looks expired. Turn on \"Set time automatically\" in Windows Settings > "
-                "Time & language > Date & time, then click Sync now")
+                "secure site looks expired. " + (
+                    "Turn on automatic time in the date and time settings, then click Sync now" if LINUX else
+                    "Turn on \"Set time automatically\" in Windows Settings > "
+                    "Time & language > Date & time, then click Sync now"))
     issuer = issuer_name(cert) if cert else None
     if issuer and not any(name.lower() in issuer.lower() for name in PUBLIC_ISSUERS):
+        if LINUX:
+            return (f"the secure connection to {host} is replaced by \"{issuer}\", usually a proxy that checks "
+                    "HTTPS, and this computer does not trust its certificate. Add it to the system's trusted "
+                    "certificates, or let Sync past the proxy")
         return (f"the secure connection to {host} is replaced by \"{issuer}\", usually an antivirus or "
                 "proxy that checks HTTPS, and Windows does not trust its certificate. Turn off its HTTPS "
                 "or web scanning for ForeverFlipSync.exe, or add Sync to its exceptions")
@@ -222,6 +243,9 @@ def diagnose(host: str, port: int, error: BaseException | None, probe_fn=None, n
         return (f"the certificate of {host} expired on {_day(ends, utc=True)}. That is on the server's side, not "
                 "this PC's; Sync tries again on its next round")
     detail = getattr(error, "verify_message", None) or (str(error) if error else "refused")
+    if LINUX:
+        return (f"the certificate of {host} could not be checked ({detail}), with the system's trusted "
+                "certificates and with the bundled ones. Install the pending updates of ca-certificates")
     return (f"the certificate of {host} could not be checked ({detail}), with Windows' own check and "
             "with the bundled certificates. Install the pending Windows updates; if an antivirus "
             "checks HTTPS, add ForeverFlipSync.exe to its exceptions")

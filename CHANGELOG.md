@@ -2,7 +2,21 @@
 
 ## Unreleased
 
+### Added
+
+- **Sync is a program on Linux too.** Take `ForeverFlipSync-linux-x86_64` from the release, allow it to run and start it. It is one file and needs
+  no Python. **Install Sync…** under Settings puts it into the application menu with its icon, and Uninstall on that entry's right-click menu removes it.
+  Until now Linux could run Sync only from its sources.
+- **Auto-update Sync works on Linux.** As on Windows, Sync compares the new file with the SHA-256 on GitHub, tries whether it starts, puts it in place
+  and restarts. If the new version stops twice in its first minute, the previous one comes back. A copy that runs from the sources is still never
+  replaced: its line under GitHub updates now has **Open release**.
+- **Sync finds the game on Linux by itself.** It looks in the prefixes of Wine, Lutris, Faugus, Bottles, Heroic and Steam and on your local disks, so
+  you no longer have to choose the folder unless it finds several.
+
 ### Changed
+
+- **The window looks like the rest of your Linux desktop.** It uses the desktop's own fonts and scale and follows its light or dark theme. It was always
+  dark before.
 
 - **Sync shares only the scans you send.** In 0x39 press **Send my scan to the community** in the settings of Forever Flip after a full scan and
   agree to the reload. Sync picks the scan up by itself and shares it on GitHub, as long as you are signed in and **Share my full scans
@@ -14,6 +28,10 @@
 
 ### Fixed
 
+- **Sync no longer trips over its own update.** Between the download of a new version and the restart, the running copy read the parts it had not used
+  yet from the new file, which could end in an error. It now reads them from its own.
+- **Sync on Linux trusts the certificates your system trusts.** A certificate that a company proxy added to the system was refused, and the advice in the error
+  was about Windows.
 - **Realms with Cyrillic or Korean names no longer share one price file.** Every letter outside A to Z became a dash, so two realms with names of the
   same length wrote over each other's community prices. Each now has a file of its own.
 - **Sync keeps your settings when another program holds their file.** An antivirus or a backup could lock it for a moment. Sync then took the
@@ -26,6 +44,7 @@
 
 ### Development
 
+- `tools/build_sync_helper.py` builds on Linux too, and CI builds and starts that file on Ubuntu 22.04 and the newest one.
 - `tools/check.py` runs each test file in a process of its own, four at a time, because the tests that open the window mostly wait. The tests take
   18 s where they took 80. `FF_JOBS=1` runs them one after another, and `--tests` leaves pyflakes out.
 

@@ -10,13 +10,19 @@ equivalent access to the matching source as specified by GNU GPL section 6.
 The source repository is [Forever Flip Sync](https://github.com/ErorNya/ForeverFlipSync).
 Use the source revision matching the binary, including its build and packaging scripts.
 
-## Windows package
+## Windows and Linux packages
 
-Run `ForeverFlipSync.exe --export-licenses <new-directory>` to extract the notices
-for the installed build. See `RUNTIME.txt` in that directory for its dependency versions.
+Run `ForeverFlipSync.exe --export-licenses <new-directory>`, or `ForeverFlipSync-linux-x86_64` with
+the same option, to extract the notices for the installed build. See `RUNTIME.txt` in that directory for its dependency versions.
 Bundled components retain their own copyright and license terms, including the Python
-runtime and incorporated software, Tcl/Tk, Pillow and its bundled libraries, six,
+runtime and incorporated software, Tcl/Tk, Pillow and its bundled libraries, six (Windows),
 and the PyInstaller bootloader with its distribution exception.
+
+The Linux tray icon uses jeepney, Copyright (c) 2017 Thomas Kluyver, under the MIT License
+(`jeepney.txt`). The Linux package also carries unmodified libraries of the distribution it was
+built on, such as libX11, Xft, fontconfig, FreeType and OpenSSL. Their terms are in the
+`system-*.txt` files and their package versions in `RUNTIME.txt`; the sources are the packages
+of that distribution under those versions (Ubuntu 22.04 for the releases).
 
 The Windows tray backend uses pystray, Copyright (C) 2016–2022 Moses Palmér, under the
 GNU Lesser General Public License version 3 or later. See `pystray-LGPL.txt` and

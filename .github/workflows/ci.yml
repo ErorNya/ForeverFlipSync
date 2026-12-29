@@ -20,11 +20,12 @@ permissions:
 jobs:
   test:
     name: Check and test
-    # The helper is Windows-only (tkinter, the tray, the registry); the aggregator runs on Linux.
+    # The helper runs on Windows and Linux, the aggregator on Linux. The Linux file is built on the oldest
+    # Ubuntu GitHub offers, as in the addon's release.yml: it runs only where glibc is as new or newer.
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-latest, ubuntu-22.04, windows-latest]
         python: ["3.12"]
         # The release is built on 3.12, whose Windows installers ended with 3.12.10. This tries the same
         # tests and build on 3.14 before the release moves there; nothing from it is published.
@@ -67,6 +68,19 @@ jobs:
       - name: Build and self-test the frozen Windows helper
         if: runner.os == 'Windows'
         run: python tools/build_sync_helper.py --edition public --output dist
+
+      - name: Build and self-test the frozen Linux helper
+        if: runner.os == 'Linux'
+        run: xvfb-run -a python tools/build_sync_helper.py --edition public --output dist
+
+      # To try the file on a real desktop before a release. Players get theirs from the release.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: matrix.os == 'ubuntu-22.04'
+        with:
+          name: ForeverFlipSync-linux-x86_64
+          path: dist/ForeverFlipSync-linux-x86_64
+          if-no-files-found: error
+          retention-days: 7
 
   workflows:
     name: Check the workflows

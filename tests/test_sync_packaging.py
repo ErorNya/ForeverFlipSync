@@ -6,6 +6,7 @@ import pathlib
 import re
 import sys
 import tempfile
+import types
 import unittest
 from unittest.mock import patch
 
@@ -19,6 +20,7 @@ class BuildOutputTests(unittest.TestCase):
     def test_release_check_requires_public_seven_day_build_without_site_account(self):
         def simulate(args, **kwargs):
             pathlib.Path(args[-1]).write_text(json.dumps(report), encoding="utf-8")
+            return types.SimpleNamespace(returncode=0)
         report = dict(ok=True, tls_verified=True, gui_checked=True, tray=True)
         with patch.object(build.subprocess, "CREATE_NO_WINDOW", 0, create=True), \
                 patch.object(build.subprocess, "run", side_effect=simulate):
@@ -31,6 +33,24 @@ class BuildOutputTests(unittest.TestCase):
                     build.check_runtime("helper")
             report.update(edition="full", site_history_days=30, site_account=True)
             build.check_runtime("helper", "full")
+
+    def test_release_check_needs_the_tray_on_windows_and_a_program_that_starts(self):
+        report = dict(ok=True, tls_verified=True, gui_checked=True, tray=False, edition="public",
+                      site_history_days=7, site_account=False)
+
+        def simulate(args, **kwargs):
+            if report:
+                pathlib.Path(args[-1]).write_text(json.dumps(report), encoding="utf-8")
+            return types.SimpleNamespace(returncode=127)
+        with patch.object(build.subprocess, "CREATE_NO_WINDOW", 0, create=True), \
+                patch.object(build.subprocess, "run", side_effect=simulate):
+            with patch.object(build, "WINDOWS", False):  # a build server has no desktop with a tray
+                build.check_runtime("helper")
+            with patch.object(build, "WINDOWS", True), self.assertRaises(RuntimeError):
+                build.check_runtime("helper")
+            report.clear()
+            with self.assertRaisesRegex(RuntimeError, "did not start.*127"):
+                build.check_runtime("helper")
 
     def test_default_output_keeps_private_and_public_builds_separate(self):
         self.assertEqual(build.build_output('public'), build.ROOT / 'dist')

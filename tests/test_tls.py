@@ -77,7 +77,7 @@ class Fallback(unittest.TestCase):
 
     def test_both_refused_gives_a_plain_reason_that_existing_handlers_still_catch(self):
         handler = FakeHandler({'bundled': refused(), 'windows': refused()})
-        with self.assertRaises(urllib.error.URLError) as caught:
+        with self.assertRaises(urllib.error.URLError) as caught, patch.object(tls, 'LINUX', False):
             self.open(handler)
         problem = caught.exception.reason
         self.assertIsInstance(problem, tls.CertificateProblem)
@@ -92,7 +92,20 @@ class Fallback(unittest.TestCase):
 class Diagnosis(unittest.TestCase):
     NOW = 1_797_724_800  # 20 December 2026
 
-    def diagnose(self, server_time, cert=None, error=None):
+    def diagnose(self, server_time, cert=None, error=None, linux=False):
+        with patch.object(tls, 'LINUX', linux):
+            return self.words(server_time, cert, error)
+
+    def test_on_linux_the_advice_does_not_name_windows(self):
+        antivirus = {'issuer': ((('organizationName', 'Corporate Proxy'),),)}
+        for server_time, cert, expected in ((self.NOW - 400 * 86400, None, 'automatic time'),
+                                            (self.NOW, antivirus, 'replaced by "Corporate Proxy"'),
+                                            (self.NOW, None, 'ca-certificates')):
+            text = self.diagnose(server_time, cert, linux=True)
+            self.assertIn(expected, text)
+            self.assertNotRegex(text, r'Windows|\.exe')
+
+    def words(self, server_time, cert, error):
         return tls.diagnose('api.github.com', 443, error or refused(), lambda h, p: (server_time, cert), now=self.NOW)
 
     def test_a_wrong_clock_is_named_with_both_dates(self):

@@ -89,6 +89,20 @@ class ReleaseNoticeTests(ReadyWindow):
         self.assertEqual(started[0][1]['env']['PYINSTALLER_RESET_ENVIRONMENT'], '1')
         destroy.assert_called_once()
 
+    def test_a_run_from_the_sources_links_to_the_release_with_the_packaged_file(self):
+        w = self.window
+        release = {'version': '3.7.0-beta.2', 'beta': True, 'page': 'https://github.com/o/r/releases/tag/v3.7.0-beta.2'}
+        w.show_helper({'release': release, 'current': '3.7.0-beta.1', 'frozen': False})
+        self.assertEqual(w.helper_link.text, 'Open release')
+        self.assertIn('click Open release', self.notices[0])
+        with patch.object(sync_gui.webbrowser, 'open') as browser:
+            w.helper_action()
+        browser.assert_called_once_with(release['page'])
+        w.show_helper({'release': {**release, 'page': 'file:///etc/passwd'}, 'current': '3.7.0-beta.1', 'frozen': False})
+        with patch.object(sync_gui.webbrowser, 'open') as browser:
+            w.helper_action()
+        browser.assert_not_called()
+
     def test_restart_waits_while_sync_works(self):
         w = self.window
         w.helper_restart = True

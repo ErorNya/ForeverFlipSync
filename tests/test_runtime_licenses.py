@@ -2,6 +2,7 @@
 
 __import__('_setup')
 from importlib.metadata import PackagePath
+import importlib.util
 import os
 from pathlib import Path
 import sys
@@ -75,7 +76,37 @@ class RuntimeNotices(unittest.TestCase):
             self.assertIn(phrase, notices[name])
         self.assertIn(b'webp', notices['Pillow.txt'])
 
-    @unittest.skipUnless(os.name == 'nt', 'PyInstaller is a Windows build dependency')
+    @unittest.skipUnless(sys.platform.startswith('linux') and importlib.util.find_spec('PyInstaller'),
+                         'Linux build dependencies')
+    def test_real_linux_runtime_includes_the_system_libraries(self):
+        notices = licenses.collect_licenses(ROOT, Path(sys.base_prefix))
+        for name, phrase in {'Python.txt': b'PYTHON SOFTWARE FOUNDATION', 'Pillow.txt': b'LIBWEBP',
+                             'jeepney.txt': b'Thomas Kluyver', 'PyInstaller.txt': b'Bootloader Exception',
+                             'RUNTIME.txt': b'jeepney'}.items():
+            self.assertIn(phrase, notices[name])
+        self.assertNotIn('six.txt', notices)
+        # Tk's text goes through X11 wherever it comes from, except in a Python that brings its own copy.
+        listed = notices['RUNTIME.txt'].decode().casefold()
+        for library in licenses.system_libraries():
+            if library.name.startswith('libX11.so'):
+                self.assertIn('libx11', listed)
+
+    def test_a_system_library_without_an_owner_or_terms_stops_the_build(self):
+        with patch.object(licenses, '_output', return_value=''):
+            for find in (licenses._debian_package, licenses._rpm_package):
+                with self.assertRaisesRegex(RuntimeError, 'No package owns'):
+                    find(Path('/usr/lib/libnothing.so'))
+
+    def test_a_debian_library_is_found_under_the_folder_it_was_packed_for(self):
+        def output(*command):
+            if command[:2] == ('dpkg-query', '-S'):
+                return 'libc6:amd64: /lib/x86_64-linux-gnu/libc.so.6\n' if command[2].startswith('/lib/') else ''
+            return '2.35-0ubuntu3'
+        with patch.object(licenses, '_output', side_effect=output):
+            self.assertEqual(licenses._debian_package(Path('/usr/lib/x86_64-linux-gnu/libc.so.6')),
+                             ('libc6', '2.35-0ubuntu3', (Path('/usr/share/doc/libc6/copyright'),)))
+
+    @unittest.skipUnless(importlib.util.find_spec('PyInstaller'), 'PyInstaller is a build dependency')
     def test_archive_check_rejects_missing_or_changed_license(self):
         with patch('PyInstaller.archive.readers.CArchiveReader') as reader:
             archive = reader.return_value

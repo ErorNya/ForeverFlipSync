@@ -5,7 +5,7 @@ and Light Silver). `Palette` holds the current set; the window reads `palette.pa
 on when it draws, so a change of theme is one call to `palette.use(name)` and a redraw.
 
 Windows has two modes, one for apps and one for the taskbar. The window follows the apps mode, the tray
-icon the taskbar mode. Neither is changed here; they are only read.
+icon the taskbar mode. A Linux desktop has one, and both follow it. Nothing is changed here, only read.
 """
 
 from __future__ import annotations
@@ -14,6 +14,8 @@ import json
 import os
 import pathlib
 import sys
+
+import linux_desktop
 
 ASSETS = pathlib.Path(getattr(sys, '_MEIPASS', pathlib.Path(__file__).resolve().parent))/'assets'
 NAMES = ('dark', 'light')
@@ -27,17 +29,18 @@ def load_tokens(folder: pathlib.Path = ASSETS) -> dict:
 
 
 def _read_mode(value: str, default: str = 'dark') -> str:
-    """'light' or 'dark' from one of the Personalize values (1 = light); `default` when unreadable."""
+    """'light' or 'dark' from one of the Personalize values (1 = light), or from the Linux desktop's
+    settings; `default` when unreadable."""
     try:
         import winreg
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, PERSONALIZE) as key:
             return 'light' if winreg.QueryValueEx(key, value)[0] else 'dark'
     except (ImportError, OSError):
-        return default
+        return linux_desktop.LINUX and linux_desktop.color_scheme.read() or default
 
 
 def system_theme() -> str:
-    """The theme of the app: FF_SYNC_THEME ("dark" or "light") wins, else Windows' app mode."""
+    """The theme of the app: FF_SYNC_THEME ("dark" or "light") wins, else the system's mode for apps."""
     choice = (os.environ.get('FF_SYNC_THEME') or '').lower()
     return choice if choice in NAMES else _read_mode('AppsUseLightTheme')
 
