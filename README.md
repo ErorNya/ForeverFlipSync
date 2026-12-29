@@ -2,26 +2,27 @@
 
 [GNU GPL version 3 only](LICENSE) · [Earlier MIT and third-party terms](THIRD_PARTY_NOTICES.md)
 
-## Forever Flip 0x38 + Sync 0xAF
+## Forever Flip 0x39 + Sync 0xAG
 
-The [addon](https://github.com/ErorNya/ForeverFlip) and its helper share version `3.8.0`. The stable
-release has the helper for Windows; releases since `3.9.0-beta.4` also have it for [Linux](#linux).
+The [addon](https://github.com/ErorNya/ForeverFlip) and its helper share version `3.9.0`. The
+release has the helper for Windows and for [Linux](#linux).
 The public download gets **up to seven days of site prices** without an
 account. Only GitHub scan sharing needs a sign-in. There is no site sign-in, private journal or
 listing upload, plan download or 30-day site feed in the public app.
 
-The stable release is [Forever Flip 0x38 + Sync 0xAF](https://github.com/ErorNya/ForeverFlip/releases/tag/v3.8.0).
-The addon repository keeps the [release verification record](https://github.com/ErorNya/ForeverFlip/blob/main/docs/release-3.8.0.md).
+The stable release is [Forever Flip 0x39 + Sync 0xAG](https://github.com/ErorNya/ForeverFlip/releases/tag/v3.9.0).
+The addon repository keeps the [release verification record](https://github.com/ErorNya/ForeverFlip/blob/main/docs/release-3.9.0.md).
 
-**Sync 0xAF for 3.8.0 is unsigned.** Windows cannot verify the publisher. Download it from
+**Sync 0xAG for 3.9.0 is unsigned.** Windows cannot verify the publisher. Download it from
 the [addon releases](https://github.com/ErorNya/ForeverFlip/releases). Before starting Sync,
-run `Get-FileHash .\ForeverFlipSync.exe -Algorithm SHA256` in PowerShell and compare the
-result with the SHA-256 beside the EXE on GitHub.
+run `Get-FileHash .\ForeverFlipSync.exe -Algorithm SHA256` in PowerShell, or
+`sha256sum ForeverFlipSync-linux-x86_64` on Linux, and compare the result with the SHA-256
+beside the file on GitHub.
 
 1. Exit WoW and quit Sync from the tray. Back up your addon, SavedVariables and Sync profile.
-2. Update `ForeverFlipSync.exe` first. Use the same [release](https://github.com/ErorNya/ForeverFlip/releases)
+2. Update Sync first. Use the same [release](https://github.com/ErorNya/ForeverFlip/releases)
    for both files. Leave **Beta versions** off for stable updates.
-3. Check **Game** and install the addon. Start WoW again and check `/ff diag` for `3.8.0`.
+3. Check **Game** and install the addon. Start WoW again and check `/ff diag` for `3.9.0`.
 4. Log in with your character and use `/reload`. In Sync, click **Auction prices → Get 7 day
    prices [Beta]**. Restart WoW when Sync first creates `ForeverFlip_Official`. Use `/reload`
    for later price updates. The Beta label applies to the price button.
@@ -288,7 +289,7 @@ the default addon branch. CI builds a test executable without signing or publish
 Build the two editions into separate folders. The `full` build is the maintainer's
 private Sync with the linked-site account features. The `public` build is the player download and
 the only one that the release workflow publishes. Signing is required for future stable releases,
-while `v3.6.0`, `v3.7.0` and `v3.8.0` were each approved unsigned as a documented exception. The full build does
+while `v3.6.0` to `v3.9.0` were each approved unsigned as a documented exception. The full build does
 not replace itself with the public release.
 
 ```powershell

@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased
+## [3.9.0](https://github.com/ErorNya/ForeverFlip/releases/tag/v3.9.0) - 2026-12-29
+
+**Forever Flip 0x39 + Sync 0xAG**
+
+- **Check the download before running Sync.** The 0xAG files are unsigned. Compare the
+  SHA-256 with the digest beside `ForeverFlipSync.exe` or `ForeverFlipSync-linux-x86_64` on the release page.
 
 ### Added
 
@@ -17,7 +22,6 @@
 
 - **The window looks like the rest of your Linux desktop.** It uses the desktop's own fonts and scale and follows its light or dark theme. It was always
   dark before.
-
 - **Sync shares only the scans you send.** In 0x39 press **Send my scan to the community** in the settings of Forever Flip after a full scan and
   agree to the reload. Sync picks the scan up by itself and shares it on GitHub, as long as you are signed in and **Share my full scans
   publicly** is on. A scan an older Forever Flip kept is still shared.
