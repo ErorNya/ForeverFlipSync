@@ -1099,7 +1099,7 @@ def exchange(game: pathlib.Path, folder: pathlib.Path, site: str, token: str, st
         link["price_times"] = times
         if price_report is not None:
             price_report.update(houses=len(times), at=max(times.values()), installed=installed)
-    link.update(price_check=now, pack_locked=locked, price_missing=missing)
+    link.update(price_check=clock, pack_locked=locked, price_missing=missing)
     if prices_only:
         if not prices:
             raise LinkError("Site price packs are unavailable on this account" if locked else

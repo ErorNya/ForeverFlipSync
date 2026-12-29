@@ -1818,7 +1818,10 @@ class SyncWindow:
         if not target:
             return
         config = copy.deepcopy(self.config)
-        state = self.core.load_json(self.state_file(), {}) if self.game else {}
+        try:
+            state = self.core.load_json(self.state_file(), {}) if self.game else {}
+        except OSError:
+            state = {}
 
         def work():
             try:
@@ -2327,7 +2330,10 @@ class SyncWindow:
                 return
             try:
                 login = github_login.whoami(token, f'ForeverFlipSync/{self.core.VERSION}')
-            except Exception:
+            except Exception as error:
+                if self.core.signed_out(error):
+                    self.events.put(('account_ended', source))
+                    return
                 login = 'GitHub'  # offline: the sign-in is kept, its name is read later
             self.events.put(('account', (login, source)))
         threading.Thread(target=work, daemon=True).start()
@@ -2599,7 +2605,10 @@ class SyncWindow:
             return False
         if self.busy or self.site_running:
             return False
-        state = self.session.state if self.session is not None else self.core.load_json(self.state_file(self.game), {})
+        try:
+            state = self.session.state if self.session is not None else self.core.load_json(self.state_file(self.game), {})
+        except OSError:
+            return False  # another program holds the file: the next look tells
         return self.core.site_prices_due(state if isinstance(state, dict) else {})
 
     def download_free_prices(self):
@@ -2683,6 +2692,8 @@ class SyncWindow:
             except Exception as error:
                 sync_log.caught(error)
                 self.events.put(('error', str(error)))
+                if getattr(error, 'signed_out', False):
+                    self.events.put(('account_ended', None))
         threading.Thread(target=work, daemon=True).start()
 
     def flush_log(self, lines):
@@ -2802,6 +2813,13 @@ class SyncWindow:
                 self.core.log(f'Forever Flip Sync update: {value}.')
         elif kind == 'account':
             self.account = value
+            self.refresh_share_state()
+        elif kind == 'account_ended':
+            self.account = None
+            if not self.login_running:
+                self.login_failure = 'GitHub ended the sign-in. Sign in again to share scans'
+            self.core.log('GitHub no longer accepts the sign-in: it was revoked or has expired. Sign in again under '
+                          'Data sources to share scans. Downloads go on without it.')
             self.refresh_share_state()
         elif kind == 'login_code':
             if not self.login_running or self.login_cancel or self.closing:
@@ -3019,17 +3037,22 @@ def launch_setup():
     return 0
 
 
+def tell(text):
+    """A message from a start that opens no window."""
+    root = tk.Tk()
+    root.withdraw()
+    messagebox.showinfo(PRODUCT, text, parent=root)
+    root.destroy()
+
+
 def launch(args, config, folder, core):
     _set_dpi_awareness()
     instance = single_instance.Instance()
     if not instance.first:
         # A start at sign-in stays quiet.
         if not getattr(args, 'tray', False) and instance.ask_to_show() is False:
-            root = tk.Tk()
-            root.withdraw()
-            messagebox.showinfo(PRODUCT, 'Sync is already running as administrator, so Windows does not let this '
-                                'start open its window. Open it from its tray icon, or quit it there first.', parent=root)
-            root.destroy()
+            tell('Sync is already running as administrator, so Windows does not let this '
+                 'start open its window. Open it from its tray icon, or quit it there first.')
         instance.close()
         return 0
     exe = self_update.running_executable()

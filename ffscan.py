@@ -465,7 +465,12 @@ def market_of(client: str) -> str | None:
 
 
 def scope_file(scope: str) -> str:
-    return re.sub(r"[^A-Za-z0-9-]", "-", scope) + ".txt"
+    """The summary file of an auction house. A realm name outside ASCII (Cyrillic or Korean on Retail) becomes
+    dashes alone, the same ones for each name of its length, so a hash of the name tells these apart."""
+    name = re.sub(r"[^A-Za-z0-9-]", "-", scope)
+    if not scope.isascii():
+        name += "-" + hashlib.sha256(scope.encode("utf-8")).hexdigest()[:8]
+    return name + ".txt"
 
 
 def enc36(n: float) -> str:

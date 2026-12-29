@@ -11,8 +11,10 @@ import tempfile
 import time
 import unittest
 import urllib.error
+import urllib.request
 from unittest.mock import patch
 
+import aggregate
 import ffscan
 import foreverflip_sync as helper
 
@@ -173,6 +175,21 @@ class RenamedRepositoryTests(unittest.TestCase):
     def test_the_token_never_leaves_github(self):
         with self.assertRaises(urllib.error.HTTPError):
             self.redirected('https://example.com/issues')
+
+    def test_a_redirect_does_not_take_the_token_along(self):
+        # GitHub answers a release file with a redirect to its storage host.
+        def urlopen(req, timeout=None):
+            follow = urllib.request.HTTPRedirectHandler().redirect_request(
+                req, None, 302, 'Found', {}, 'https://release-assets.example/x')
+            sent.append((req.get_header('Authorization'), follow.get_header('Authorization')))
+            return contextlib.closing(io.BytesIO(b'{}'))
+        sent = []
+        with patch.object(urllib.request, 'urlopen', urlopen):
+            aggregate.Hub('o/r', 'tok').asset_bytes({'url': 'https://api.github.com/a'})
+            helper.GitHub('o/r', 'tok').request('GET', '/user')
+            helper.addon_update._request_releases('o/r', 'agent', 'tok')
+            helper.github_login.whoami('tok')
+        self.assertEqual(sent, [('Bearer tok', None)] * 4)
 
 
 class StatusTests(unittest.TestCase):

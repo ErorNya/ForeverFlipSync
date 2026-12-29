@@ -100,7 +100,7 @@ def wait_for_token(cid: str, device: dict, cancelled=lambda: False, sleep=time.s
 def whoami(token: str, agent: str = "ForeverFlipSync") -> str:
     req = urllib.request.Request(USER_URL)
     req.add_header("Accept", "application/vnd.github+json")
-    req.add_header("Authorization", f"Bearer {token}")
+    req.add_unredirected_header("Authorization", f"Bearer {token}")
     req.add_header("User-Agent", agent)
     with urllib.request.urlopen(req, timeout=30) as resp:
         return json.loads(resp.read().decode("utf-8")).get("login", "")

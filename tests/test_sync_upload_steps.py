@@ -111,6 +111,18 @@ class UploadStepTests(unittest.TestCase):
         self.assertEqual(len(self.state['pending']), 2)
         self.assertEqual(self.state['failed'][self.ident(0)], 3)
 
+    def test_a_sign_in_github_ended_says_nothing_about_the_scans(self):
+        self.hub.create_gist.side_effect = http_error(401)
+        for _ in range(3):
+            with self.assertRaises(urllib.error.HTTPError):
+                self.upload()
+        self.assertNotIn('failed', self.state)
+        self.hub.issue.side_effect = http_error(401)
+        self.state['pending'] = [{'issue': n, 'gist': f'g{n}', 'scan': f'R@{n}'} for n in (1, 2)]
+        with self.assertRaises(urllib.error.HTTPError), patch.object(helper, 'log'):
+            helper.follow_uploads(self.hub, self.state)
+        self.assertEqual((self.hub.issue.call_count, len(self.state['pending'])), (1, 2))
+
     def test_sync_now_tries_parked_scans_again(self):
         self.state = {'parked': {self.ident(0): {'at': 1, 'why': 'x'}}}
         with patch.object(helper, 'saved_variable_files', return_value=[]):

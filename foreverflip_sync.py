@@ -70,7 +70,7 @@ import installer  # noqa: E402
 import edition  # noqa: E402
 
 # The release this helper ships with; `devflow.py release` writes it with the addon's version.
-VERSION = "3.9.0-beta.2"
+VERSION = "3.9.0-beta.3"
 DEFAULT_REPO = "ErorNya/ForeverFlip-Data"
 ADDON_REPO = "ErorNya/ForeverFlip"
 UPDATE_EVERY = 6 * 3600  # how often new releases of the addon and of Sync are looked for
@@ -102,21 +102,43 @@ def config_dir() -> pathlib.Path:
     return path
 
 
+LOCKED_TRIES, LOCKED_PAUSE = 5, 0.2  # an antivirus or a backup program holds a file for a moment
+
+
+def _read_json(path: pathlib.Path):
+    """The file's value. A file held by another program is tried again before its OSError is raised."""
+    for left in range(LOCKED_TRIES - 1, -1, -1):
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            raise
+        except OSError:
+            if not left:
+                raise
+            time.sleep(LOCKED_PAUSE)
+
+
 def load_json(path: pathlib.Path, default):
-    """The file's value; its last good copy when the file is damaged; `default` without either. A file
-    that is not there was deleted (or never written), so its copy is not brought back."""
+    """The file's value; its last good copy when the file is damaged or locked; `default` without either. A
+    file that is not there was deleted (or never written), so its copy is not brought back. A locked file
+    without a readable copy raises its OSError: the default would be saved over the player's settings."""
+    locked = None
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except OSError:
+        return _read_json(path)
+    except FileNotFoundError:
         return default
+    except OSError as exc:
+        locked = exc
     except ValueError:
         pass
     try:
-        value = json.loads(path.with_suffix(".bak").read_text(encoding="utf-8"))
+        value = _read_json(path.with_suffix(".bak"))
     except (OSError, ValueError):
+        if locked is not None:
+            raise locked from None
         log(f"{path.name} is damaged and has no good copy. Sync starts with new settings for it.")
         return default
-    log(f"{path.name} is damaged. Its last good copy is used.")
+    log(f"{path.name} is {'in use by another program' if locked else 'damaged'}. Its last good copy is used.")
     return value
 
 
@@ -217,6 +239,11 @@ def wait_of(exc: BaseException) -> float:
     return 60 if exc.code == 429 else 0  # GitHub: wait at least a minute when it names no time
 
 
+def signed_out(exc: BaseException) -> bool:
+    """GitHub no longer accepts the token: the player revoked the app, or it expired."""
+    return isinstance(exc, urllib.error.HTTPError) and exc.code == 401
+
+
 class GitHub:
     PAUSE = 1  # seconds between two writes, as GitHub asks of its clients
 
@@ -236,7 +263,7 @@ class GitHub:
         req.add_header("User-Agent", f"ForeverFlipSync/{VERSION}")
         req.add_header("X-GitHub-Api-Version", "2022-11-28")
         if self.token:
-            req.add_header("Authorization", f"Bearer {self.token}")
+            req.add_unredirected_header("Authorization", f"Bearer {self.token}")
         if data:
             req.add_header("Content-Type", "application/json")
         try:
@@ -511,6 +538,8 @@ def _upload_scans(game, hub, state, paths, checkpoint, client) -> None:
                 failed.pop(ident, None)
                 park(state, ident, when, describe(exc))
                 continue
+            if signed_out(exc):
+                raise  # says nothing about the scan
             failed[ident] = failed.get(ident, 0) + 1
             # The third time it may be this scan and not GitHub: the next one tells.
             if held is not None or failed[ident] < 3 or wait_of(exc):
@@ -614,7 +643,8 @@ def follow_uploads(hub: GitHub, state: dict) -> None:
                 log(f"Scan {item['scan']}: its issue #{item['issue']} is gone; it is not followed any more.")
                 remember_outcome(state, item["scan"], "closed", f"issue #{item['issue']} is gone")
                 continue
-            if wait_of(exc):  # over GitHub's limit: the other questions would only prolong it
+            # Over GitHub's limit the other questions would only prolong it; signed out, all get the same answer.
+            if wait_of(exc) or signed_out(exc):
                 state["pending"] = waiting + pending[place:]
                 raise
             waiting.append(item)
@@ -777,7 +807,11 @@ def download_shared(game: pathlib.Path, repo: str, uploaded: list[str] | None = 
         wanted.append((scope, extra))
 
     def fetch(scope):
-        return fetch_shared(repo, urllib.parse.quote(market_path(market, scope_file(scope))))
+        # The repository names the file: the rule for realm names outside ASCII changed after Sync 0xAGb2.
+        name = (markets.get(scope) or {}).get("file")
+        if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9-]+\.txt", name):
+            name = scope_file(scope)
+        return fetch_shared(repo, urllib.parse.quote(market_path(market, name)))
 
     # The houses' files come at once, not one after another: each is a separate request.
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
@@ -906,6 +940,7 @@ def update_retry(failures: int) -> int:
 
 class SyncError(RuntimeError):
     retry_after = 0.0  # seconds the server asked for (wait_of)
+    signed_out = False  # GitHub no longer accepts the sign-in
 
 
 def describe(exc: BaseException) -> str:
@@ -930,7 +965,7 @@ def run_once(game: pathlib.Path, repo: str, state: dict, token: str | None, uplo
                 "known region are); it keeps its scans to itself.")
             state["other_game"] = True
         return None
-    errors, wait = [], 0.0
+    errors, wait, ended = [], 0.0, False
     if upload:
         if token:
             progress("Uploading scans and journal entries…")
@@ -939,7 +974,9 @@ def run_once(game: pathlib.Path, repo: str, state: dict, token: str | None, uplo
                 follow_uploads(hub, state)
                 upload_new_scans(game, hub, state, paths=paths, checkpoint=checkpoint)
             except (HTTPException, OSError, ValueError) as exc:
-                errors.append(f"Sharing: {describe(exc)}")
+                ended = signed_out(exc)
+                errors.append("Sharing: GitHub no longer accepts the sign-in. Sign in to GitHub again"
+                              if ended else f"Sharing: {describe(exc)}")
                 wait = wait_of(exc)
         elif not state.get("warned"):
             log("Sign in with GitHub under Data sources to share scans (or run with --login). "
@@ -981,7 +1018,7 @@ def run_once(game: pathlib.Path, repo: str, state: dict, token: str | None, uplo
     if errors:
         exchange["error"], exchange["error_at"] = "; ".join(errors), int(time.time())
         failure = SyncError("; ".join(errors))
-        failure.retry_after = wait
+        failure.retry_after, failure.signed_out = wait, ended
         raise failure
     if download or (upload and token):  # something was exchanged
         exchange["ok_at"] = int(time.time())
@@ -1162,11 +1199,15 @@ class SyncSession:
         self.next_download = self.next_follow = self.retry_at = 0.0
         self.failures = 0
         self.site_wait = 0.0  # seconds the site asked to be left alone for
+        self.site_until = 0.0  # and the moment that ends
+        self.refused_token = None  # GitHub answered 401 to it
         self._progress = lambda _message: None
 
     def refresh_credentials(self, config, force=False):
         if self.upload and not self.download_only and (force or not self.token):
             token = find_token(config)
+            if token and token == self.refused_token and not force:
+                token = None  # the file still holds it until the player signs in again
             if token and token != self.token:
                 self.last_seen = {}
                 self.retry_at = 0
@@ -1210,7 +1251,7 @@ class SyncSession:
             done = site_link.free_prices(self.game, site_link.site_url(self.config), my_scopes(self.game),
                                          agent=f"ForeverFlipSync/{VERSION}", progress=progress, report=report)
             installed = report.pop("installed")
-            link.update(report, price_check=int(time.time()), pack_locked=False, price_missing=[])
+            link.update(report, price_check=int(site_link.site_now()), pack_locked=False, price_missing=[])
             link.pop("error", None)
             return _price_result(link, done["houses"], max(report["price_times"].values()), installed, first)
         except (site_link.LinkError, HTTPException, OSError, ValueError) as exc:
@@ -1238,8 +1279,10 @@ class SyncSession:
                                       price_report=report)
         except (site_link.LinkError, HTTPException, OSError, ValueError) as exc:
             self.site_wait = wait_of(exc)
+            self.site_until = time.monotonic() + self.site_wait
             log(f"Site: {self.site_failure(folder, exc)}.")
             return False
+        self.site_wait = self.site_until = 0.0
         if report:
             _price_result(self.state["site"], report["houses"], report["at"], report["installed"], first)
         if done["official"]:
@@ -1290,15 +1333,20 @@ class SyncSession:
             # half minute for hours. A time it names itself counts when it is longer.
             self.failures += 1
             self.retry_at = time.monotonic() + max(min(30 * 2 ** min(self.failures - 1, 5), 900), wait_of(exc))
-            # The private site has its own server. A GitHub outage must not delay it.
-            if download:
+            if getattr(exc, "signed_out", False):
+                self.refused_token, self.token = self.token, None
+            # The private site has its own server. A GitHub outage must not delay it, nor ask it more often than
+            # it wants.
+            if download and (force or time.monotonic() >= self.site_until):
                 self.site_pass()
             raise
         else:
             self.last_seen = before  # a save made during the transfer must trigger another pass
             self.retry_at = self.failures = 0
             self.next_follow = time.monotonic() + 60
-            if download:
+            if download and not force and now < self.site_until:
+                self.next_download = self.site_until  # GitHub is back before the site wants to be asked
+            elif download:
                 # Keep the community progress, but report a failed site transfer to the GUI and --once.
                 if self.site_pass() is False:
                     self.next_download = time.monotonic() + max(60, self.site_wait)
@@ -1315,19 +1363,20 @@ class SyncSession:
 
     def woke(self):
         """The PC slept: what failed before, or was due meanwhile, is asked for at once."""
-        self.retry_at = self.next_download = self.next_follow = 0.0
+        self.retry_at = self.next_download = self.next_follow = self.site_until = 0.0
         self.failures = 0
 
 
 def site_prices_due(state: dict, now: float | None = None) -> bool:
     """Whether "Get site prices automatically" should ask the site now. The collector saves a snapshot
     each hour, so ask once the newest one is over an hour old, and at most every ten minutes after a
-    try, so a house the site has not published yet is not asked every few seconds."""
+    try, so a house the site has not published yet is not asked every few seconds. All times are the site's: a
+    try in the future was saved by a PC clock that ran ahead (Sync up to 0xAGb2)."""
     site = state.get("site") if isinstance(state.get("site"), dict) else {}
     now = site_link.site_now() if now is None else now
     times = [t for t in (site.get("price_times") or {}).values() if isinstance(t, (int, float))]
     tried = site.get("price_check") if isinstance(site.get("price_check"), (int, float)) else 0
-    if now - tried < 600:
+    if 0 <= now - tried < 600:
         return False
     return not times or now - max(times) >= 3900
 
@@ -1514,7 +1563,18 @@ def _logged(args, instance=None) -> int:
 
 def _main(args, instance=None) -> int:
     folder = config_dir()
-    config = load_json(folder / "config.json", {})
+    windowed = not args.site_prices and not args.once and not args.console and (
+        args.gui or args.tray or os.name == "nt")
+    try:
+        config = load_json(folder / "config.json", {})
+    except OSError as exc:
+        text = (f"Sync cannot read its settings now ({describe(exc)}). Another program may be using the file. "
+                "Nothing was changed. Start Sync again in a moment.")
+        log(text)
+        if windowed and not (args.login or args.logout or args.update_addon):
+            import sync_gui
+            sync_gui.tell(text)
+        return 1
     if not isinstance(config, dict):
         config = {}
     if args.beta or args.no_beta:
@@ -1544,7 +1604,7 @@ def _main(args, instance=None) -> int:
         log("Signed out: the helper's GitHub sign-in was removed. To revoke it on GitHub too, see "
             "Settings > Applications > Authorized GitHub Apps.")
         return 0
-    if not args.site_prices and not args.once and not args.console and (args.gui or args.tray or os.name == "nt"):
+    if windowed:
         import sync_gui
         return sync_gui.launch(args, config, folder, sys.modules[__name__])
     try:

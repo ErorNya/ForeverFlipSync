@@ -119,7 +119,7 @@ def _request_releases(repo, agent, token):
     req.add_header("Accept", "application/vnd.github+json")
     req.add_header("User-Agent", agent)
     if token:
-        req.add_header("Authorization", f"Bearer {token}")
+        req.add_unredirected_header("Authorization", f"Bearer {token}")
     with urllib.request.urlopen(req, timeout=60) as resp:
         return json.loads(resp.read().decode("utf-8"))
 

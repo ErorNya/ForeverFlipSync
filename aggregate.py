@@ -122,7 +122,8 @@ class Hub:
         req = urllib.request.Request(url, data=data, method=method)
         req.add_header("Accept", accept)
         if auth:
-            req.add_header("Authorization", f"Bearer {self.token}")
+            # Not to the storage host a release file is redirected to.
+            req.add_unredirected_header("Authorization", f"Bearer {self.token}")
         req.add_header("User-Agent", "ForeverFlip-aggregator")
         req.add_header("X-GitHub-Api-Version", "2022-11-28")
         if content_type:

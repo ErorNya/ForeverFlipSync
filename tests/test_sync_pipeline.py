@@ -185,6 +185,19 @@ class PipelineTests(unittest.TestCase):
             self.assertEqual(status['markets']['Silvermoon-Server']['latest_published'], at)
         self.assertEqual(self.status()['markets']['Realm-Alliance']['product'], 'wowf')
 
+    def test_realm_names_outside_ascii_have_files_of_their_own(self):
+        hub = ArchiveHub()
+        names = ('Гордунни-Server', 'Азурегос-Server', '하이잘-Server', '데스윙-Server')
+        for number, name in enumerate(names, 1):
+            self.retail(hub, self.now - 3000 - 60 * number, 'eu', number, scope=name)
+        _, result = self.process(hub)
+        self.assertEqual([result[n]['status'] for n in range(1, 5)], ['trusted'] * 4, hub.comments)
+        folder = self.data / 'shared' / 'retail-eu'
+        houses = json.loads((folder / 'status.json').read_text(encoding='utf-8'))['markets']
+        self.assertEqual(sorted(houses), sorted(names))
+        self.assertEqual(len({house['file'] for house in houses.values()}), 4)
+        self.assertEqual(ffscan.scope_file("Area 52's-Server"), 'Area-52-s-Server.txt', 'names in ASCII keep their file')
+
     def test_retail_and_forever_houses_are_not_mixed(self):
         hub = ArchiveHub()
         self.retail(hub, self.now - 60, 'eu', 1, scope='Realm-Alliance')  # Retail has one house per realm
@@ -291,6 +304,24 @@ class HelperStatusTests(unittest.TestCase):
         text = '\n'.join(lines)
         self.assertIn('Realm (Alliance): only 1 published scan', text)
         self.assertIn('Your scans: sent ', text)
+
+    def test_the_repository_names_the_file(self):
+        # The aggregator up to Sync 0xAGb2 gave Cyrillic realms a file of dashes.
+        asked, house = [], 'Гордунни-Server'
+
+        def urlopen(req, timeout=None):
+            asked.append(req.full_url.rsplit('/', 1)[1])
+            if asked[-1] == 'status.json':
+                return Answer(json.dumps({'format': 1, 'checked_at': 1, 'markets': {
+                    house: {'reliable': True, 'file': name}}}).encode())
+            return Answer(b'')
+        for name, wanted in (('---------Server.txt', '---------Server.txt'), ('../x.txt', ffscan.scope_file(house))):
+            with tempfile.TemporaryDirectory() as tmp, \
+                    patch.object(helper, 'client_line', return_value='wow 12.1.5.70961 eu'), \
+                    patch.object(helper, 'my_scopes', return_value={house}), \
+                    patch.object(helper.urllib.request, 'urlopen', urlopen):
+                helper.download_shared(pathlib.Path(tmp), 'o/r', [])
+            self.assertEqual(asked.pop(), wanted)
 
     def test_summary_time_matches_the_escaped_realm(self):
         scope = 'Bären 30%,Ost;West-Alliance'

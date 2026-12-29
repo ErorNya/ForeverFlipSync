@@ -12,6 +12,18 @@
 - **The window opens sooner.** Placing its sections started the same work again inside itself, up to eight times deep. It now runs once at a
   time, and on Linux the first picture took about 0.12 s where it took 0.24.
 
+### Fixed
+
+- **Realms with Cyrillic or Korean names no longer share one price file.** Every letter outside A to Z became a dash, so two realms with names of the
+  same length wrote over each other's community prices. Each now has a file of its own.
+- **Sync keeps your settings when another program holds their file.** An antivirus or a backup could lock it for a moment. Sync then took the
+  settings for empty and saved the empty ones. Now it tries again, uses its last good copy, or says that it cannot start yet.
+- **You are told when GitHub ends your sign-in.** If you revoked the access or it expired, Sync kept trying and showed only an error. Now the window asks
+  you to sign in again, your scans wait, and downloads go on.
+- **Your GitHub sign-in goes to GitHub alone.** GitHub sends some downloads on to a storage server, and Sync passed the token along to it.
+- **A PC clock that is off no longer stops the prices of a linked Sync.** Sync compared its own clock with the site's. It now counts in the site's time.
+- **A GitHub outage no longer makes Sync ask the site too often.** It keeps to the pause the site asked for.
+
 ### Development
 
 - `tools/check.py` runs each test file in a process of its own, four at a time, because the tests that open the window mostly wait. The tests take

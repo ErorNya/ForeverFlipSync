@@ -403,6 +403,49 @@ class SyncSessionTests(unittest.TestCase):
         self.assertEqual(session.last_seen, {})
         self.assertNotIn('warned', session.state)
 
+    def test_a_refused_sign_in_is_not_used_again_until_the_player_signs_in(self):
+        session = self.session()
+        session.upload, session.token = True, 'revoked'
+        ended = urllib.error.HTTPError('u', 401, 'Unauthorized', {}, None)
+        with patch.object(helper, 'follow_uploads', side_effect=ended) as uploads, patch.object(helper, 'log'), \
+                patch.object(helper, 'download_shared', return_value=3) as download, \
+                patch.object(helper, 'find_token', return_value='revoked') as token:
+            with self.assertRaises(helper.SyncError) as caught:
+                session.sync()
+            self.assertTrue(caught.exception.signed_out)
+            self.assertIn('Sign in to GitHub again', str(caught.exception))
+            session.refresh_credentials({})
+            session.sync(force=True)
+            self.assertEqual((uploads.call_count, download.call_count), (1, 2), 'downloads go on without it')
+            token.return_value = 'new'
+            session.refresh_credentials({})
+        self.assertEqual(session.token, 'new')
+
+    def test_the_site_is_left_alone_for_as_long_as_it_asked(self):
+        session, clock = self.session(), [1000.0]
+        busy = helper.site_link.Busy('busy')
+        busy.retry_after = 1800
+        with patch.object(helper.time, 'monotonic', side_effect=lambda: clock[0]), patch.object(helper, 'log'), \
+                patch.object(helper.edition, 'FULL', True), patch.object(helper, 'my_scopes', return_value=set()), \
+                patch.object(helper.site_link, 'load_token', return_value='t'), \
+                patch.object(helper.site_link, 'exchange', side_effect=busy) as site, \
+                patch.object(helper, 'run_once', side_effect=helper.SyncError('offline')) as community:
+            for _ in range(5):
+                with self.assertRaises(helper.SyncError):
+                    session.sync()
+                clock[0] = session.retry_at
+            self.assertEqual(site.call_count, 1, 'GitHub is asked again, the site is not')
+            community.side_effect = None
+            session.sync()
+            self.assertEqual((site.call_count, session.next_download), (1, 2800))
+            clock[0] = 2801
+            with self.assertRaises(helper.SyncError):
+                session.sync()
+            self.assertEqual(site.call_count, 2)
+            with self.assertRaises(helper.SyncError):
+                session.sync(force=True)
+            self.assertEqual(site.call_count, 3, 'Sync now asks at once')
+
     def test_console_once_respects_saved_sharing_off(self):
         (self.game/'config.json').write_text('{"upload":false}', encoding='utf-8')
         with patch.object(helper, 'config_dir', return_value=self.game), \

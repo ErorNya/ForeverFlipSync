@@ -29,6 +29,40 @@ class SafeFilesTests(unittest.TestCase):
             self.assertEqual(helper.load_json(self.path, {}), {'game': 'two'})
         self.assertIn('config.json', self.lines[0])
 
+    def locked(self, *names, tries=99):
+        """path.read_text raises as Windows does while another program holds the file, `tries` times a file."""
+        real, left = pathlib.Path.read_text, dict.fromkeys(names, tries)
+
+        def read(path, *args, **kw):
+            if left.get(path.name):
+                left[path.name] -= 1
+                raise PermissionError(13, 'The process cannot access the file', str(path))
+            return real(path, *args, **kw)
+        return patch.object(pathlib.Path, 'read_text', read)
+
+    def test_a_file_locked_for_a_moment_is_read_after_it(self):
+        helper.save_json(self.path, {'game': 'one'})
+        with self.locked('config.json', tries=2), patch.object(helper.time, 'sleep') as pause:
+            self.assertEqual(helper.load_json(self.path, {}), {'game': 'one'})
+        self.assertEqual((pause.call_count, self.lines), (2, []))
+
+    def test_a_file_that_stays_locked_is_never_taken_for_an_empty_one(self):
+        helper.save_json(self.path, {'game': 'one'})
+        with patch.object(helper.time, 'sleep'):
+            with self.locked('config.json'):
+                self.assertEqual(helper.load_json(self.path, {}), {'game': 'one'}, 'its copy holds the same')
+            self.assertIn('in use by another program', self.lines[0])
+            with self.locked('config.json', 'config.bak'), self.assertRaises(PermissionError):
+                helper.load_json(self.path, {})
+
+    def test_sync_does_not_start_over_locked_settings(self):
+        helper.save_json(self.path, {'game': 'one', 'upload': True})
+        with patch.object(helper, 'config_dir', return_value=self.path.parent), patch.object(helper.time, 'sleep'), \
+                self.locked('config.json', 'config.bak'):
+            self.assertEqual(helper.main(['--once']), 1)
+        self.assertEqual(helper.load_json(self.path, {}), {'game': 'one', 'upload': True})
+        self.assertIn('Nothing was changed', ' '.join(self.lines))
+
     def test_a_deleted_file_starts_over(self):
         helper.save_json(self.path, {'game': 'one'})
         self.path.unlink()

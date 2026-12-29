@@ -3,9 +3,11 @@ __import__('_setup')  # this repository and the addon's test helpers on the path
 import pathlib
 import queue
 import unittest
+import urllib.error
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+import foreverflip_sync as sync
 import sync_gui
 
 
@@ -69,6 +71,37 @@ class GuiStateTests(unittest.TestCase):
             thread.side_effect = lambda target, **kw: SimpleNamespace(start=target)
             sync_gui.SyncWindow.start_sync(window)
         self.assertEqual([window.events.get_nowait()[0] for _ in range(2)], ['community', 'synced'])
+
+    def test_a_sign_in_github_ended_is_shown_as_ended_and_being_offline_is_not(self):
+        window = SimpleNamespace(events=queue.Queue(), config={}, account=('user', 'helper'), login_running=False,
+                                 refresh_share_state=Mock(), core=Mock(VERSION='1', signed_out=sync.signed_out))
+        window.core.token_source.return_value = ('token', 'helper')
+        ended = urllib.error.HTTPError('u', 401, 'Unauthorized', {}, None)
+        for failure, event in ((ended, ('account_ended', 'helper')),
+                               (urllib.error.URLError('offline'), ('account', ('GitHub', 'helper')))):
+            with patch.object(sync_gui.threading, 'Thread') as thread, \
+                    patch.object(sync_gui.github_login, 'whoami', side_effect=failure):
+                thread.side_effect = lambda target, **kw: SimpleNamespace(start=target)
+                sync_gui.SyncWindow.check_account(window)
+            self.assertEqual(window.events.get_nowait(), event)
+        sync_gui.SyncWindow._handle_poll_event(window, 'account_ended', 'helper')
+        self.assertIsNone(window.account)
+        self.assertIn('Sign in again', window.login_failure)
+        window.refresh_share_state.assert_called_once()
+
+    def test_a_sync_that_meets_an_ended_sign_in_tells_the_window(self):
+        failure = sync.SyncError('Sharing: GitHub no longer accepts the sign-in')
+        failure.signed_out = True
+        session = SimpleNamespace(upload=True, state={}, refresh_credentials=Mock(), sync=Mock(side_effect=failure))
+        window = SimpleNamespace(busy=False, game=pathlib.Path('game'), closing=False, session=session,
+                                 share=Mock(get=Mock(return_value=True)), account=('user', 'helper'),
+                                 status=Mock(), set_busy=Mock(), config={}, events=queue.Queue(),
+                                 core=SimpleNamespace(saved_variable_files=Mock(return_value=['save']),
+                                                      community_report=Mock(return_value={})))
+        with patch.object(sync_gui.threading, 'Thread') as thread, patch.object(sync_gui.sync_log, 'caught'):
+            thread.side_effect = lambda target, **kw: SimpleNamespace(start=target)
+            sync_gui.SyncWindow.start_sync(window)
+        self.assertEqual([window.events.get_nowait()[0] for _ in range(3)], ['community', 'error', 'account_ended'])
 
     def test_delayed_account_wakes_automatic_sync_even_with_unchanged_save(self):
         events = queue.Queue()
