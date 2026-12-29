@@ -5,7 +5,7 @@
 ## Forever Flip 0x38 + Sync 0xAF
 
 The [addon](https://github.com/ErorNya/ForeverFlip) and its helper share version `3.8.0`. The stable
-release has the helper for Windows; releases after `3.9.0-beta.3` also have it for [Linux](#linux).
+release has the helper for Windows; releases since `3.9.0-beta.4` also have it for [Linux](#linux).
 The public download gets **up to seven days of site prices** without an
 account. Only GitHub scan sharing needs a sign-in. There is no site sign-in, private journal or
 listing upload, plan download or 30-day site feed in the public app.
