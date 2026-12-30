@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+**In the beta Forever Flip 0x40b + Sync 0xAHb**, which is unsigned
+
 ### Added
 
 - **The prices button works on WoW Retail.** Choose your `_retail_` folder under Game and press it: Sync gets seven days of prices of your region's

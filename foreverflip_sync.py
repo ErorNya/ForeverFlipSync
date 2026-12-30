@@ -73,7 +73,7 @@ import linux_desktop  # noqa: E402
 import edition  # noqa: E402
 
 # The release this helper ships with; `devflow.py release` writes it with the addon's version.
-VERSION = "3.9.0"
+VERSION = "4.0.0-beta.1"
 DEFAULT_REPO = "ErorNya/ForeverFlip-Data"
 ADDON_REPO = "ErorNya/ForeverFlip"
 UPDATE_EVERY = 6 * 3600  # how often new releases of the addon and of Sync are looked for
