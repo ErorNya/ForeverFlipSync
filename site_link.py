@@ -173,7 +173,7 @@ def _call(site: str, path: str, body=None, token: str | None = None, agent: str 
             raise SignedOut("the site no longer knows this helper; sign in to the site again") from exc
         if exc.code == 429:
             raise _busy(exc, "the site is busy; try again in {}") from exc
-        if exc.code == 503 and path.startswith("/api/sync/free?") and "being prepared" in _refusal(exc):
+        if exc.code == 503 and feed and "being prepared" in _refusal(exc):
             raise Preparing("the site is still preparing these prices; try again in a minute") from exc
         if exc.code >= 500:
             raise _busy(exc, f"the site answered {exc.code} {exc.reason}") from exc
@@ -510,7 +510,7 @@ def write_plans(game: pathlib.Path, plans: list[dict], generated: int, sells: li
     _write(folder / "Plans.lua", plans_file(plans, generated, sells))
 
 
-def write_official(game: pathlib.Path, packs: list[dict]) -> None:
+def write_official(game: pathlib.Path, packs: list[dict], toc: str = OFFICIAL_TOC) -> None:
     folder = game / "Interface" / "AddOns" / "ForeverFlip_Official"
     current = latest_prices(packs)
     data = merged_prices([current])
@@ -528,7 +528,7 @@ def write_official(game: pathlib.Path, packs: list[dict]) -> None:
                   f"        shared.siteBlocks[{key}] = blocks[{key}]", "    end"]
     _write(folder / "Index.lua", "\n".join([*lines, "end", ""]))
     _write(folder / "Data.lua", data)
-    _write(folder / "ForeverFlip_Official.toc", ffscan.pack_toc(OFFICIAL_TOC, game))
+    _write(folder / "ForeverFlip_Official.toc", ffscan.pack_toc(toc, game))
 
 
 def _signature(files):

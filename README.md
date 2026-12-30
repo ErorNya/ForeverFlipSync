@@ -46,7 +46,13 @@ beside the file on GitHub.
   The button, automatic checks and `ForeverFlipSync.exe --site-prices` all use `/api/sync/free`.
   The snapshot's UTC date counts as one of the seven dates. A pack with older days or hourly records
   fails validation before any file is replaced. Local history can span more than seven days.
-- **Choosing markets.** Both automatic and manual downloads check the character folders under
+- **Retail prices.** With a `_retail_` game chosen, the same button gets the prices of the region's stackable goods
+  and of the other items of your realms, for the six realms you played on last. Requests carry `product=retail`, the
+  region of the client and the realm's name, which Sync reads from Forever Flip's save. The site starts to collect a realm
+  when it is first asked for and stops seven days after the last request. Until then its pack holds only the goods.
+  Past prices of stackable goods from before the site's first own day come from
+  [AzerothAuctions](https://azerothauctions.com) and are marked, because they say nothing about sales.
+- **Choosing markets.** On WoW Forever, both automatic and manual downloads check the character folders under
   `_forever_/WTF/Account/<account>` against that account's Forever Flip saves. Log in with the addon
   and use `/reload` to save a new character's region, mode and faction. Older saves can supply these
   from auctions. Numeric directory names alone cannot determine a mode. Price requests include
@@ -231,6 +237,7 @@ working. The site address is unchanged.
 | `github_login.py` | GitHub device-flow sign-in, token kept encrypted for the Windows user |
 | `sync_log.py` | The log file `logs/sync.log`, what is taken out of it, and the hooks for errors nobody caught |
 | `diagnostics.py` | The zip for a bug report and the link to the filled-in form |
+| `retail_prices.py` | Site prices for a Retail client: which realms, the download, what is installed |
 | `saves_backup.py` | Daily copies of `ForeverFlip.lua`, off until switched on |
 | `schema.py` | Numbered upgrades of the settings and state files |
 | `profiles.py`, `autostart.py`, `single_instance.py` | Several game copies, start at login, one running copy |

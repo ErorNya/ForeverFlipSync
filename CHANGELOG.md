@@ -1,5 +1,19 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- **The prices button works on WoW Retail.** Choose your `_retail_` folder under Game and press it: Sync gets seven days of prices of your region's
+  stackable goods and of the gear, pets and other items of your realms, up to the six you played on last. The site begins to collect a
+  realm when somebody asks for it, so the first time the goods come at once and the rest within about two hours. Sync says so.
+  Past prices of stackable goods from before the site's own first day come from [AzerothAuctions](https://azerothauctions.com).
+
+### Fixed
+
+- **Community and site prices load on the current Retail client.** Sync's price addons named an older interface number, so Retail listed them as out of
+  date and did not load them unless you allowed that. They now name the numbers your Forever Flip names.
+
 ## [3.9.0](https://github.com/ErorNya/ForeverFlip/releases/tag/v3.9.0) - 2026-12-29
 
 **Forever Flip 0x39 + Sync 0xAG**

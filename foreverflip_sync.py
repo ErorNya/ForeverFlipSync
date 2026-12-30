@@ -61,6 +61,7 @@ import github_login  # noqa: E402
 import site_link  # noqa: E402
 import addon_update  # noqa: E402
 import profiles  # noqa: E402
+import retail_prices  # noqa: E402
 import saves_backup  # noqa: E402
 import schema  # noqa: E402
 import self_update  # noqa: E402
@@ -1226,7 +1227,32 @@ class SyncSession:
         self.state.setdefault("site", {}).update(error=reason, error_at=int(time.time()))
         return reason
 
+    def _retail_prices(self, token, progress):
+        """The prices of the player's Retail realms, with what the window shows about them."""
+        done = retail_prices.download(self.game, site_link.site_url(self.config), my_scopes(self.game),
+                                      f"ForeverFlipSync/{VERSION}", token=token, progress=progress)
+        link = self.state.setdefault("site", {})
+        link.update(price_times=done["times"], price_counts=done["counts"], price_missing=done["missing"],
+                    price_check=int(site_link.site_now()), pack_locked=False)
+        link.pop("error", None)
+        return done
+
+    def download_retail_prices(self, progress=None):
+        """The prices button on a Retail client: seven days without an account, thirty when the site gives them."""
+        folder = config_dir()
+        first = not (self.game / "Interface/AddOns/ForeverFlip_Official/ForeverFlip_Official.toc").is_file()
+        try:
+            done = self._retail_prices(site_link.load_token(folder) if edition.FULL else None, progress)
+            return (_price_result(self.state["site"], done["houses"], done["at"], done["installed"], first)
+                    + retail_prices.note(done))
+        except (site_link.LinkError, HTTPException, OSError, ValueError) as exc:
+            raise price_failure(f"Prices not downloaded: {self.site_failure(folder, exc)}", exc) from exc
+        finally:
+            save_json(self.state_path, self.state)
+
     def download_site_prices(self, progress=None):
+        if retail_prices.is_retail(self.game):
+            return self.download_retail_prices(progress)
         if not edition.FULL:
             return self.download_free_prices(progress)
         folder = config_dir()
@@ -1246,6 +1272,8 @@ class SyncSession:
 
     def download_free_prices(self, progress=None):
         """Get 7 day prices of the public build: no account, the site's seven-day pack."""
+        if retail_prices.is_retail(self.game):
+            return self.download_retail_prices(progress)
         first = not (self.game / "Interface/AddOns/ForeverFlip_Official/ForeverFlip_Official.toc").is_file()
         report = {}
         link = self.state.setdefault("site", {})
@@ -1274,11 +1302,19 @@ class SyncSession:
         first = not (self.game / "Interface/AddOns/ForeverFlip_Official/ForeverFlip_Official.toc").is_file()
         report = {}
         known = (self.state.get("site") or {}).get("price_missing")
+        retail = retail_prices.is_retail(self.game)
+        if retail and not site_prices_due(self.state):
+            return {"houses": 0, "official": False, "plans": 0, "sent": 0}
         try:
-            done = site_link.exchange(self.game, folder, site_link.site_url(self.config), token, self.state,
-                                      my_scopes(self.game), [] if self.download_only else saved_variable_files(self.game),
-                                      agent=f"ForeverFlipSync/{VERSION}", progress=progress or self._progress,
-                                      price_report=report)
+            if retail:
+                # The site has no plans or journal for Retail, only prices.
+                report = self._retail_prices(token, progress or self._progress)
+                done = {"houses": report["houses"], "official": report["installed"], "plans": 0, "sent": 0}
+            else:
+                done = site_link.exchange(self.game, folder, site_link.site_url(self.config), token, self.state,
+                                          my_scopes(self.game), [] if self.download_only else saved_variable_files(self.game),
+                                          agent=f"ForeverFlipSync/{VERSION}", progress=progress or self._progress,
+                                          price_report=report)
         except (site_link.LinkError, HTTPException, OSError, ValueError) as exc:
             self.site_wait = wait_of(exc)
             self.site_until = time.monotonic() + self.site_wait
@@ -1402,7 +1438,7 @@ def arguments(argv=None):
     parser.add_argument("--once", action="store_true", help="one console sync, then exit")
     sharing = parser.add_mutually_exclusive_group()
     sharing.add_argument("--download-only", action="store_true", help="download only, without sharing scans, journal entries or listings")
-    sharing.add_argument("--site-prices", action="store_true", help="download site prices and history for detected WoW Forever characters, then exit")
+    sharing.add_argument("--site-prices", action="store_true", help="download site prices and history for detected WoW Forever and Retail characters, then exit")
     sharing.add_argument("--upload", action="store_true", help="enable sharing for this run")
     parser.add_argument("--interval", type=interval, default=60, help="console check interval (default 60 seconds, at least 5)")
     mode = parser.add_mutually_exclusive_group()

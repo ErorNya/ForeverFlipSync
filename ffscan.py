@@ -244,6 +244,10 @@ def lua_assignments(text: str) -> dict:
 
 # Raw scans
 
+LEVEL = re.compile(r"(@[1-9][0-9]{0,3}):")
+PET = re.compile(r"p[1-9][0-9]{0,6}")
+
+
 @dataclass(slots=True)
 class Auction:
     item: int
@@ -254,15 +258,16 @@ class Auction:
     band: int | None
     own: bool
     kind: str  # "c", "i", "g" or "" when unknown
-    name: str
+    name: str  # Retail puts a piece's item level before it ("@610:Oilskin Vest"); a caged pet's is its species ("p1155")
 
     def key(self) -> str | None:
         if self.kind == "c":
             return f"c:{self.item}"
         if self.kind == "i":
-            return f"i:{self.item}"
+            return f"i:{self.item}" + (f":{self.name}" if PET.fullmatch(self.name) else "")
         if self.kind == "g" and self.name:
-            return f"g:{self.item}:{self.name.lower()}"
+            level = LEVEL.match(self.name)
+            return f"g:{self.item}:" + (level[1] if level else self.name.lower())
         return None
 
 
@@ -632,6 +637,11 @@ def covered_by_official(line: str, cover: dict[str, int]) -> bool:
 PRICE_SCOPE = re.compile(r"(US|EU|KR|TW) (PvP|Normal|Hardcore|Roleplay|Roleplay PvP)-(Alliance|Horde|Neutral)")
 PRICE_KEY = r"(?:[ci]:[1-9][0-9]{0,8}|g:[1-9][0-9]{0,8}:#[0-9]{1,9})"
 PRICE_ROW = re.compile(PRICE_KEY + r",[0-9a-z]{1,10},[0-9a-z]{1,10},[0-9a-z]{1,8}")
+# Retail's houses are named by realm, in any language. The characters left out have a meaning in a pack.
+RETAIL_SCOPE = re.compile(r'[^\x00-\x1f\x7f-\xa0\u2028\u2029%,;|"\\]{1,64}-Server')
+RETAIL_KEY = r"(?:c:[1-9][0-9]{0,8}|i:[1-9][0-9]{0,8}(?::p[1-9][0-9]{0,6})?|g:[1-9][0-9]{0,8}:(?:#[0-9]{1,9}|@[1-9][0-9]{0,3}))"
+RETAIL_ROW = re.compile(RETAIL_KEY + r",[0-9a-z]{1,10},[0-9a-z]{1,10},[0-9a-z]{1,8}")
+PRICE_FILLED = re.compile(r"fd\.([0-9a-z])")  # days from this age on are another collector's and have no sales
 HISTORY_DAYS = 30
 PUBLIC_DAYS = 7
 HISTORY_HOURS = 24
@@ -642,6 +652,7 @@ PRICE_FORECAST_038 = re.compile(r"fc\.(?P<rate>[0-9a-z]{1,9})\.(?P<chance>[0-9a-
 PRICE_PROFILE = re.compile(r"hp\.[0-9a-z]{1,2}(?:\.[0-9a-z]{1,3}){24}")
 PRICE_SOLD = re.compile(r"sh\.([0-9a-z]{1,2})\.([0-9a-z]{1,6})")
 PRICE_SALES = re.compile(PRICE_KEY + r",[0-9a-z]{1,8},[0-9a-z]{1,4}")
+RETAIL_SALES = re.compile(RETAIL_KEY + r",[0-9a-z]{1,8},[0-9a-z]{1,4}")
 PRICE_LIMIT = 48 * 1024 * 1024
 
 
@@ -673,7 +684,7 @@ def site_scope(scope: str) -> str | None:
     return f"{base[:2]} Hardcore-{side}" if base != realm else scope
 
 
-def _price_values(data, history, version):
+def _price_values(data, history, version, retail=False):
     _, price, low, units = data.split(",")
     if not (0 < int(low, 36) <= int(price, 36) <= 10**12 and 0 < int(units, 36) <= 10**9):
         return False
@@ -681,7 +692,7 @@ def _price_values(data, history, version):
         return True
     # FF3 appends optional hourly prices after "//". A missing observation stays a gap.
     # Bound the record before splitting it, even for an untrusted cached download.
-    if len(history) > HISTORY_DAYS * 47 + 26 + 102 + HISTORY_HOURS * 27:
+    if len(history) > HISTORY_DAYS * 47 + 26 + 102 + 5 + HISTORY_HOURS * 27:
         return False
     days, sep, hours = history.partition("//")
     if sep and (version != "FF3" or not hours):
@@ -717,6 +728,11 @@ def _price_values(data, history, version):
         _, days, *factors = first.split(".")
         if not 5 <= int(days, 36) <= 14 or any(int(f, 36) > 9999 for f in factors):
             return False
+    if retail and hours.startswith("fd."):
+        first, slash, hours = hours.partition("/")
+        filled = PRICE_FILLED.fullmatch(first)
+        if not filled or int(filled[1], 36) >= HISTORY_DAYS or (slash and not hours):
+            return False
     if not hours or _HOUR_SERIES.fullmatch(hours + "/"):
         return True
     last = last_sale = -1
@@ -740,8 +756,11 @@ def _price_values(data, history, version):
     return True
 
 
-def public_history(scan: str) -> bool:
-    """A validated FF3 row orders its daily records by age, youngest first."""
+def public_history(scan: str, *, retail=False) -> bool:
+    """A validated FF3 row orders its daily records by age, youngest first. In a Retail pack a row can also tell from
+    which age on its days are filled in."""
+    if retail:
+        scan = re.sub(r"//fd\.[0-9a-z](?=;|$)", "", scan)
     if "//" in scan:
         return False
     if not scan.startswith("FF3|"):
@@ -753,10 +772,10 @@ def public_history(scan: str) -> bool:
     return True
 
 
-def _price_sales(data):
+def _price_sales(data, record=PRICE_SALES):
     seen = set()
     for row in data.split(";") if data else ():
-        if not PRICE_SALES.fullmatch(row):
+        if not record.fullmatch(row):
             return False
         key, sold, hours = row.split(",")
         if key in seen or not (0 < int(sold, 36) <= 10**9 and 0 < int(hours, 36) <= 260):
@@ -765,21 +784,22 @@ def _price_sales(data):
     return True
 
 
-def read_price_pack(text, allowed=None, *, installed=False):
+def read_price_pack(text, allowed=None, *, installed=False, retail=False):
     # Only the local Data.lua can combine multiple independently validated downloads.
     limit = PRICE_LIMIT * (3 if installed else 1)
-    if not isinstance(text, str) or not text or len(text) > limit or not text.isascii():
+    house, item, sold = (RETAIL_SCOPE, RETAIL_ROW, RETAIL_SALES) if retail else (PRICE_SCOPE, PRICE_ROW, PRICE_SALES)
+    if not isinstance(text, str) or not text or len(text) > limit or not (retail or text.isascii()):
         raise ValueError("Invalid site price pack size or encoding")
     scans, covered, sales = {}, {}, {}
     section = None
-    for line in text.splitlines():
+    for line in text.split("\n"):
         if line in ("local covered = {", "shared.sales = {"):
             section = covered if line.startswith("local") else sales
         elif line == "}":
             section = None
         elif section is not None:
             scope, sep, value = line.removeprefix('    ["').partition('"] = ')
-            if not sep or scope in section or not PRICE_SCOPE.fullmatch(scope) or allowed is not None and scope not in allowed:
+            if not sep or scope in section or not house.fullmatch(scope) or allowed is not None and scope not in allowed:
                 raise ValueError("Unexpected site auction house")
             if section is covered:
                 if not re.fullmatch(r"[1-9][0-9]{0,9},", value):
@@ -787,7 +807,7 @@ def read_price_pack(text, allowed=None, *, installed=False):
                 covered[scope] = int(value[:-1])
             else:
                 data = value[1:-2]
-                if scope not in covered or not _price_sales(data):
+                if scope not in covered or not _price_sales(data, sold):
                     raise ValueError("Invalid site sales")
                 sales[scope] = data
         elif line.startswith('kept[#kept + 1] = "'):
@@ -800,9 +820,9 @@ def read_price_pack(text, allowed=None, *, installed=False):
             for record in body.split(";"):
                 base, comma, days = record.rpartition(",") if version != "FF1" else (record, None, None)
                 key = base.partition(",")[0]
-                if (key in seen or not PRICE_ROW.fullmatch(base)
+                if (key in seen or not item.fullmatch(base)
                         or version != "FF1" and not comma
-                        or not _price_values(base, days, version)):
+                        or not _price_values(base, days, version, retail)):
                     raise ValueError("Invalid site price row")
                 seen.add(key)
             scans[scope] = scan
@@ -891,12 +911,23 @@ def scan_hint(game) -> str:
     return "After a full scan in game, use Send my scan to the community in the settings of Forever Flip."
 
 
+def retail_client(game) -> bool:
+    return pathlib.Path(game).name.lower() == "_retail_"
+
+
 def pack_toc(text: str, game) -> str:
     """A price pack's TOC for the Forever Flip installed in this game.
 
     Up to 3.7.0-beta.3 Forever Flip listed the packs as its own optional dependencies. Beside such a
     version (Sync updated first) a pack that needs Forever Flip would wait for the addon that waits
-    for it, so it does not ask for it until the addon is updated too."""
+    for it, so it does not ask for it until the addon is updated too.
+
+    Retail raises its interface number every few weeks and turns off addons that do not name it. Forever Flip names it,
+    so the pack beside it takes the same line."""
+    if retail_client(game):
+        own = re.search(r"^## Interface: [0-9, ]+$", _addon_toc(game), re.M)
+        if own:
+            text = re.sub(r"^## Interface: .*$", own[0], text, count=1, flags=re.M)
     listed = re.search(r"^## OptionalDeps:.*\bForeverFlip_(?:Shared|Official)\b", _addon_toc(game), re.M)
     return text.replace("## Dependencies: ForeverFlip\n", "") if listed else text
 
