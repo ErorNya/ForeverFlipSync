@@ -788,6 +788,35 @@ class Exchange(unittest.TestCase):
             return site_link.exchange(self.game, self.folder, site, token, state, {"EU Normal-Alliance"},
                                       [self.saved])
 
+    def test_feed_scopes_limit_private_uploads_and_allow_upgrade_without_new_save(self):
+        profile = '["profile"] = {["at"] = 100, ["class"] = "MAGE", ["level"] = 60},\n'
+        now = int(time.time())
+        listings = '["ownedSnapshots"] = {["EU Normal-Alliance"] = {["at"] = %d, ["revision"] = 1, ["complete"] = true, ' \
+                   '["rows"] = {["712"] = {["key"]="c:7", ["qty"]=1, ["price"]=55, ["expires"]=%d}}}},\n' % (now, now + 800)
+        self.saved.write_text(SAVED.replace('["journal"]', profile + listings + '["journal"]', 1), encoding="utf-8")
+        self.track = self.accept = True
+        ordinary, state = self.site, {}
+
+        def limited(site, path, body=None, token=None, **_):
+            if path == "/api/sync/profile":
+                self.calls.append((path, body, token))
+                return {}
+            response = ordinary(site, path, body, token)
+            if path.startswith("/api/sync/feed"):
+                response["sync_scope"] = scope
+            return response
+
+        self.site = limited
+        for scope, expected in (("basic", []), ("journal", ["journal"]), ("listings", ["listings"]),
+                                ("full", ["journal", "profile"]), ("full", []), ("basic", [])):
+            with self.subTest(scope=scope):
+                self.calls.clear()
+                self.run_pass(state)
+                self.assertEqual([url.split("/")[-1] for url, body, _ in self.calls if body], expected)
+        scope = "unknown"
+        with self.assertRaises(site_link.LinkError):
+            self.run_pass(state)
+
     def test_prices_and_plans_come_in_and_the_journal_goes_out_once(self):
         state = {}
         with patch.object(site_link, "read_chars", wraps=site_link.read_chars) as read:

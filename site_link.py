@@ -938,6 +938,7 @@ def exchange(game: pathlib.Path, folder: pathlib.Path, site: str, token: str, st
     prices, plans, sells, fresh = [], [], [], False
     missing = []
     tracking, generation = None, 0
+    upload_scope = None
     identity = None
     written = []
     locked = False
@@ -993,7 +994,12 @@ def exchange(game: pathlib.Path, folder: pathlib.Path, site: str, token: str, st
         if identity is not None and account != identity:
             raise LinkError("The linked account changed while reading auction houses. Try again.")
         identity = account
-        consent = feed.get("track_listings") is True
+        # Older servers allow the journal and profile, with separate listing consent.
+        access = feed.get("sync_scope", "full")
+        if access not in ("basic", "journal", "listings", "full") or upload_scope not in (None, access):
+            raise LinkError("The site's Sync settings changed. Try again.")
+        upload_scope = access
+        consent = access in ("listings", "full") and feed.get("track_listings") is True
         current_generation = feed.get("listing_generation", 0)
         if tracking is None:
             tracking, generation = consent, current_generation
@@ -1113,7 +1119,7 @@ def exchange(game: pathlib.Path, folder: pathlib.Path, site: str, token: str, st
         return {"houses": len(times), "official": fresh, "installed": installed, "at": max(times.values())}
     write_plans(game, plans, now, sells)
 
-    if not saved_files:
+    if not saved_files or upload_scope == "basic":
         # A download-only pass has no authority to alter the next private upload.
         link.update(ok_at=now, read_only=True)
         link.pop("error", None)
@@ -1128,6 +1134,10 @@ def exchange(game: pathlib.Path, folder: pathlib.Path, site: str, token: str, st
             link.pop(field, None)
         link["destination"] = fingerprint
     sent = link.setdefault("journal", {})
+    if upload_scope == "full" and link.get("upload_scope", "full") != "full":
+        # A newly allowed profile needs a pass even when the game has not saved again.
+        link.pop("read", None)
+    link["upload_scope"] = upload_scope
     if not tracking:
         link.pop("listing_read", None)
     refused = None
@@ -1145,7 +1155,7 @@ def exchange(game: pathlib.Path, folder: pathlib.Path, site: str, token: str, st
             saved = path.read_text(encoding="utf-8", errors="replace")
             chars = read_chars(saved, listings=True) if listings_due else read_chars(saved)
             try:
-                characters = profiles(saved, key, chars=chars) if not journal_done else []
+                characters = profiles(saved, key, chars=chars) if upload_scope == "full" and not journal_done else []
             except ffscan.LuaError:
                 characters = []  # A broken gold history should not hold up the journal.
             del saved
@@ -1161,7 +1171,8 @@ def exchange(game: pathlib.Path, folder: pathlib.Path, site: str, token: str, st
             for owner, at in newest.items():
                 sent[owner] = max(sent.get(owner, 0), at)
             try:
-                _send_profiles(site, token, agent, link, path, key, rows=characters)
+                if upload_scope == "full":
+                    _send_profiles(site, token, agent, link, path, key, rows=characters)
             except SignedOut:
                 raise
             except LinkError as exc:
