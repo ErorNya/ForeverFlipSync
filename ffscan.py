@@ -756,11 +756,14 @@ def _price_values(data, history, version, retail=False):
     return True
 
 
+# What a public row may carry after its days: on Retail from which age on they are filled in, on WoW Forever the
+# price by hour of day, which sums up two weeks and names none of their days.
+PUBLIC_TAIL = {True: re.compile(r"//fd\.[0-9a-z](?=;|$)"), False: re.compile(r"//hp(?:\.[0-9a-z]{1,3}){25}(?=;|$)")}
+
+
 def public_history(scan: str, *, retail=False) -> bool:
-    """A validated FF3 row orders its daily records by age, youngest first. In a Retail pack a row can also tell from
-    which age on its days are filled in."""
-    if retail:
-        scan = re.sub(r"//fd\.[0-9a-z](?=;|$)", "", scan)
+    """A validated FF3 row orders its daily records by age, youngest first."""
+    scan = PUBLIC_TAIL[retail].sub("", scan)
     if "//" in scan:
         return False
     if not scan.startswith("FF3|"):

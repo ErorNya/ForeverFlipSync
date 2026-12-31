@@ -343,10 +343,14 @@ class Exchange(unittest.TestCase):
                 patch.object(site_link, "_call", return_value=feed(days)) as call:
             session.download_site_prices()
             token.assert_not_called()
-            self.assertEqual(call.call_args.args[1], "/api/sync/free?region=eu&house=111")
+            self.assertEqual(call.call_args.args[1], "/api/sync/free?region=eu&house=111&hours=1")
+            hours = "//hp.e" + ".rs" * 24  # a price by hour of day sums up two weeks and names no day
+            call.return_value = feed(days + hours)
+            session.download_site_prices()
             original = data.read_bytes()
-            self.assertIn(days.encode(), original)
-            for extra in (days + "/7.9.a.1.0", "t.9.a.1.0", "07.9.a.1.0", "//0.a", "//fr.1.1", "//fc.1.1.1"):
+            self.assertIn((days + hours).encode(), original)
+            for extra in (days + "/7.9.a.1.0", "t.9.a.1.0", "07.9.a.1.0", "//0.a", "//fr.1.1", "//fc.1.1.1",
+                          hours + "/0.a", hours + "/sh.0.1", "//fr.1.1/" + hours[2:], "7.9.a.1.0" + hours):
                 with self.subTest(extra=extra):
                     call.return_value = feed(extra)
                     # The same bytes may already have passed the linked build's checks.
@@ -429,7 +433,26 @@ class Exchange(unittest.TestCase):
         with patch.object(site_link, "_call", return_value={"official": weekly, "at": 120}) as request:
             site_link.free_prices(self.game, "https://example.test", {home})
             self.assertNotIn("digest", request.call_args.args[1])
+            # A free pack that carries the hours of day still has less than the installed month.
+            hours = pack({home: 120}, [f"FF3|{home}|3c|c:1,a,9,1,//{profile}"])
+            request.return_value = {"official": hours, "at": 120}
+            site_link.free_prices(self.game, "https://example.test", {home})
+            self.assertEqual((self.game / "Interface/AddOns/ForeverFlip_Official/Data.lua").read_text(), hourly)
         self.assertEqual((self.game / "Interface/AddOns/ForeverFlip_Official/Data.lua").read_text(), hourly)
+
+    def test_installed_free_hours_are_confirmed_and_outlive_a_pack_without_them(self):
+        home = "EU Normal-Alliance"
+        hours = pack({home: 120}, [f"FF3|{home}|3c|c:1,a,9,1,0.9.a.1.0//hp.e" + ".rs" * 24])
+        plain = pack({home: 120}, [f"FF3|{home}|3c|c:1,a,9,1,0.9.a.1.0"])
+        data = self.game / "Interface/AddOns/ForeverFlip_Official/Data.lua"
+        site_link.write_official(self.game, [ffscan.read_price_pack(hours)])
+        digest = hashlib.sha256(hours.encode()).hexdigest()
+        with patch.object(site_link, "_call", return_value={"unchanged": digest, "at": 120}) as request:
+            site_link.free_prices(self.game, "https://example.test", {home})
+            self.assertIn("digest=" + digest, request.call_args.args[1])
+            request.return_value = {"official": plain, "at": 120}
+            site_link.free_prices(self.game, "https://example.test", {home})
+        self.assertEqual(data.read_text(), hours)
 
     def test_public_factions_download_together_before_requesting_missing_neutral_prices(self):
         requests = []
@@ -495,7 +518,8 @@ class Exchange(unittest.TestCase):
         def feed(_site, path, **_):
             query = parse_qs(urlsplit(path).query)
             self.assertEqual(query["history_days"], ["30"])
-            self.assertFalse(query.keys() - {"since", "digest", "region", "house", "history_days", "prices_only", "estimates"})
+            self.assertFalse(query.keys() - {"since", "digest", "region", "house", "history_days", "prices_only", "estimates", "hours"})
+            self.assertEqual(query["hours"], ["1"])
             key = query["region"][0], query["house"][0]
             self.calls.append(key)
             scope = expected[key]

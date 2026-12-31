@@ -10,6 +10,9 @@
   stackable goods and of the gear, pets and other items of your realms, up to the six you played on last. The site begins to collect a
   realm when somebody asks for it, so the first time the goods come at once and the rest within about two hours. Sync says so.
   Past prices of stackable goods from before the site's own first day come from [AzerothAuctions](https://azerothauctions.com).
+- **The free prices say at which hours an item is cheap and dear, on WoW Forever.** The addon shows them in the tooltip and on Buy. Only items whose price follows the
+  hour have them. They describe the last two weeks: a pair of hours that had worked on 7 of 8 days worked 51 to 58% of the time afterwards. An older
+  Sync keeps getting the prices without them.
 
 ### Fixed
 

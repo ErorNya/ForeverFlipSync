@@ -555,7 +555,7 @@ def free_prices(game: pathlib.Path, site: str, scopes: set[str], agent: str = "F
         scope = scopes_by_house[key]
         progress(f"Downloading {scope} prices…")
         allowed = {scope, scope.rsplit("-", 1)[0] + "-Neutral"}
-        params = {"region": region, "house": house}
+        params = {"region": region, "house": house, "hours": 1}
         prior = {name: installed[name] for name in sorted(allowed)
                  if name in installed and ffscan.public_history(installed[name][1])}
         if scope in prior:
@@ -614,10 +614,14 @@ def free_prices(game: pathlib.Path, site: str, scopes: set[str], agent: str = "F
     if _signature(files) != before:
         raise LinkError("The installed prices changed during the download. Try again.")
     kept = latest_prices([installed, downloaded])
-    # A linked account may already have the hourly history for this same snapshot.
+    # A linked account may already have the hourly history for this same snapshot, and an earlier download the hours
+    # of day the site was still working out for this one.
+    def detail(scan):
+        return not ffscan.public_history(scan), "//" in scan
+
     for name, row in downloaded.items():
         old = installed.get(name)
-        if old and row[0] == old[0] and "//" in old[1] and "//" not in row[1]:
+        if old and row[0] == old[0] and detail(old[1]) > detail(row[1]):
             kept[name] = old
     changed = (kept != installed or not toc.is_file() or toc.read_bytes() != ffscan.pack_toc(OFFICIAL_TOC, game).encode()
                or not (folder / "Index.lua").is_file())
@@ -964,6 +968,7 @@ def exchange(game: pathlib.Path, folder: pathlib.Path, site: str, token: str, st
             params["digest"] = digest
         params["history_days"] = ffscan.HISTORY_DAYS
         params["estimates"] = estimates
+        params["hours"] = 1  # in the seven-day pack; an older site takes no notice
         if prices_only:
             params["prices_only"] = 1
         query = urllib.parse.urlencode(params)
