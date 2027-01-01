@@ -34,6 +34,10 @@ beside the file on GitHub.
   settings and agree to the reload. Sync picks the scan up by itself. It is checked (complete, at most 7 days old, seal
   intact) and shared through a secret gist and an issue in the
   [data repository](https://github.com/ErorNya/ForeverFlip-Data).
+- **Farm data.** Off until you turn on **Share farm data publicly** and agree to what it lists. Sync then opens an issue in the data repository, at most
+  every 15 minutes, with the places of ore and herbs you found (once a week), what merchants had left and how many players farmed in a zone. It is public and
+  carries your GitHub name. Your character, gold, bags and position are never in it. The aggregator keeps a hash number instead of your name, writes
+  `farm.txt` beside the scan summaries, and gives out a place once two players have found it. Everyone gets that file with the downloads.
 - **GitHub downloads.** Sync writes community scan summaries for your realms into the
   `ForeverFlip_Shared` addon. No GitHub account is needed to download them.
 - **7-day prices.** In the public build, choose **Get 7 day prices [Beta]** under **Auction prices**.
@@ -237,6 +241,7 @@ working. The site address is unchanged.
 | `github_login.py` | GitHub device-flow sign-in, token kept encrypted for the Windows user |
 | `sync_log.py` | The log file `logs/sync.log`, what is taken out of it, and the hooks for errors nobody caught |
 | `diagnostics.py` | The zip for a bug report and the link to the filled-in form |
+| `farm_data.py` | Farm data: reading it from the addon's save, the upload, its checks, and the shared `farm.txt` |
 | `retail_prices.py` | Site prices for a Retail client: which realms, the download, what is installed |
 | `saves_backup.py` | Daily copies of `ForeverFlip.lua`, off until switched on |
 | `schema.py` | Numbered upgrades of the settings and state files |

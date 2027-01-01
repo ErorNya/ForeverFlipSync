@@ -1122,6 +1122,49 @@ class InstallDialog:
         self.note.configure(text=f'Installed.{warning} {hint} {answer.executable}', fg=C.warning if warning else C.success)
 
 
+class FarmQuestion:
+    """What sharing farm data sends and who sees it, asked before the first upload. Closing it means no."""
+
+    TITLE = 'Share farm data through Sync?'
+    LINES = (
+        'It goes to the community data. Every player gets it back with the prices, also the ones who do not share.',
+        'Sent after a visit: what a merchant has left, with the hour you saw it.',
+        'Sent once a week: how many minutes you farmed in each zone, by hour of the day, added up over the week.',
+        'Sent once a week: new places of ore and herbs you found. Map, spot and material.',
+        'Never sent: single runs, their dates, when you found a place, your characters, your gold.',
+        'The community data is public. Your GitHub name is visible on what you send.',
+        'Off until you turn it on. Sharing your scans is a switch of its own.')
+
+    def __init__(self, window, agreed):
+        self.window, self.agreed = window, agreed
+        window.title(PRODUCT)
+        window.configure(bg=C.panel)
+        window.resizable(False, False)
+        window.protocol('WM_DELETE_WINDOW', window.destroy)
+        window.bind('<Escape>', lambda _: window.destroy())
+        s = Scale(window)
+        f = fonts(window, s)
+        body = tk.Frame(window, bg=C.panel, padx=s(22), pady=s(20))
+        body.pack(fill='both', expand=True)
+        tk.Label(body, text=self.TITLE, font=f['product'], fg=C.text, bg=C.panel).pack(anchor='w', pady=(0, s(6)))
+        for line in self.LINES:
+            tk.Label(body, text=line, wraplength=s(450), justify='left', font=f['body'], fg=C.text,
+                     bg=C.panel).pack(anchor='w', pady=(s(6), 0))
+        actions = tk.Frame(body, bg=C.panel)
+        actions.pack(fill='x', pady=(s(18), 0))
+        self.yes = RoundButton(actions, 'Share', self.agree, f['button'], s, primary=True)
+        self.yes.pack(side='right')
+        self.no = RoundButton(actions, 'Not now', window.destroy, f['button'], s)
+        self.no.pack(side='right', padx=(0, s(10)))
+        theme.set_title_bar(window, C.dark)
+        window.transient(window.master)
+        window.grab_set()
+
+    def agree(self):
+        self.window.destroy()
+        self.agreed()
+
+
 class SyncWindow:
     instance = None  # launch(): another start asks it to show this window
     failures = 0
@@ -1174,6 +1217,8 @@ class SyncWindow:
         self.last_sync = tk.StringVar(value='Not synced yet')
         self.path_text = tk.StringVar(value='')
         self.share_hint = tk.StringVar()
+        self.farm = tk.BooleanVar(value=not args.download_only and bool(config.get('farm', False)))
+        self.farm_hint = tk.StringVar()
         self.code_text = tk.StringVar()
         self.report = {}
         self.log_open = False
@@ -1274,6 +1319,8 @@ class SyncWindow:
             self.share_button = Switch(details, 'Share my full scans publicly', self.share, self.options_changed,
                                        f['switch'], s)
             self.share_button.grid(row=1, column=0, columnspan=2, sticky='w', pady=(s(2), 0))
+            self.farm_button = Switch(details, 'Share farm data publicly', self.farm, self.farm_changed, f['switch'], s)
+            self.farm_button.grid(row=2, column=0, columnspan=2, sticky='w')
 
         def fit_source(width):
             compact = width < s(640)
@@ -1401,6 +1448,7 @@ class SyncWindow:
                                         'Community scans, addon and Sync updates')
         self.code_box = SignInCode(self, sources.content, self.code_text, 'Paste on GitHub and approve Forever Flip Sync.')
         sources.note(self.share_hint, f['hint'], pady=(s(3), 0))
+        sources.note(self.farm_hint, f['hint'], pady=(s(3), 0))
         self.refresh_site_state()
 
         updater = self.add_panel('updater', 'GitHub updates')
@@ -1507,7 +1555,7 @@ class SyncWindow:
 
     def snapshot(self):
         """What the widgets hold that no variable does, kept across a rebuild."""
-        names = ('picker', 'login_button', 'site_button', 'update_button', 'sync_button', 'prices_button', 'share_button', 'auto_button',
+        names = ('picker', 'login_button', 'site_button', 'update_button', 'sync_button', 'prices_button', 'share_button', 'farm_button', 'auto_button',
                  'tray_button', 'autostart_button')
         first, last = self.bg.yview()
         return {
@@ -2319,14 +2367,46 @@ class SyncWindow:
             except OSError:
                 state = {}
         self.report = self.core.community_report(state if isinstance(state, dict) else {})
+        self.refresh_farm()
         self.request_layout()
 
     # GitHub sign-in
+
+    def farm_changed(self):
+        """The player pressed Share farm data: the first time it asks what may be sent."""
+        if self.farm.get() and not self.config.get('farm'):
+            self.farm.set(False)
+            FarmQuestion(tk.Toplevel(self.root), lambda: self.set_farm(True))
+        else:
+            self.set_farm(self.farm.get())
+
+    def set_farm(self, on):
+        self.farm.set(on)
+        self.config['farm'] = on
+        try:
+            self.core.save_json(self.folder/'config.json', self.config)
+        except OSError as error:
+            self.status.set(f'Could not save options: {error}')
+            self.tone('warn')
+        if on and self.session is not None:
+            self.session.last_seen = {}  # what was saved before the player agreed is looked at again
+        self.refresh_farm()
+
+    def refresh_farm(self):
+        if self.args.download_only or self.account is None:
+            self.farm_hint.set('')
+        elif not self.farm.get():
+            self.farm_hint.set('Farm data: not shared. Nothing about your farming leaves this computer.')
+        else:
+            said = self.report.get('farm') or 'nothing to share yet'
+            self.farm_hint.set(f'Farm data: {said} · Public, with your GitHub name')
 
     def refresh_share_state(self):
         """Sharing needs a GitHub sign-in: the switch is usable only then."""
         usable = self.account is not None and not self.busy and not self.args.download_only
         self.share_button.state(['!disabled'] if usable else ['disabled'])
+        self.farm_button.state(['!disabled'] if usable else ['disabled'])
+        self.refresh_farm()
         if self.args.download_only:
             self.share_hint.set('Sharing is off for this run (--download-only).')
         elif self.account is None:
@@ -2784,6 +2864,7 @@ class SyncWindow:
                 self.refresh_update_button()
         elif kind == 'community':
             self.report = value
+            self.refresh_farm()
             self.request_layout()
         elif kind == 'helper':
             self.helper_running, self.helper_failures = False, 0

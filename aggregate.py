@@ -48,6 +48,11 @@ are ten times off: that is a broken scan or somebody else using the account.
 Two uploaders who both sent their first scan in the last 3 days do not confirm each other, so a pair
 of fresh accounts cannot publish prices of its own. One of the two has to be known longer or trusted.
 
+Farm data comes the same way, in the text of an issue "Farm upload: ..." (farm_data.py): what merchants have
+left, minutes farmed by zone and hour, new places of ore and herbs. It is checked for its form only, kept in
+`registry/farm.jsonl` under a number instead of the uploader's name, and written with the count of players who
+said the same, because one report is shown in the game and never counted.
+
 Usage (in the workflow): python aggregate.py --data <data repository checkout>
 Locally, without changing anything on GitHub: python aggregate.py --data <copy> --dry-run
 (reads issues and archives, writes only into the copy; archiving, comments and closing are skipped).
@@ -77,6 +82,7 @@ import zlib
 from collections import Counter
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import farm_data  # noqa: E402
 import ffscan  # noqa: E402
 from ffscan import scope_file  # noqa: E402
 
@@ -91,7 +97,7 @@ MIN_OVERLAP = 0.5  # share of auctions a confirming scan must have in common
 PRICE_AGREES = 0.25  # usual prices within 25% agree
 WAIT = 24 * 3600  # how long a scan waits for a confirming scan
 MIN_ACCOUNT_AGE = 7 * 86400
-MAX_PER_DAY = 48  # uploads per uploader in 24 hours
+MAX_PER_DAY = 48  # uploads per uploader in 24 hours, farm data counted for itself
 MIN_GAP = 10 * 60  # between two uploads of one uploader for the same auction house
 HISTORY_DAYS = 3  # summaries the prices of a new scan are compared with
 HISTORY_RATIO = 2.0  # a usual price more than twice or less than half the community's is out of line
@@ -200,12 +206,18 @@ class Hub:
 
     # Issues, gists, users
     def scan_issues(self):
+        return self.open_issues(TITLE)
+
+    def farm_issues(self):
+        return self.open_issues(farm_data.TITLE)
+
+    def open_issues(self, title):
         # Every page: with only the first, a hundred older issues of any kind hid all the uploads.
         out, page = [], 1
         while True:
             batch = self.json("GET", f"/repos/{self.repo}/issues?state=open&per_page=100&sort=created"
                                      f"&direction=asc&page={page}")
-            out += [i for i in batch if "pull_request" not in i and i["title"].startswith(TITLE)]
+            out += [i for i in batch if "pull_request" not in i and i["title"].startswith(title)]
             if len(batch) < 100:
                 return out
             page += 1
@@ -802,6 +814,75 @@ STATUS_TEXT = {
 NOT_ADDED = "It is archived; the same scan is in the community prices already."
 
 
+def who_is(login: str) -> str:
+    """The number an uploader's farm data is kept under: enough to tell two players apart."""
+    return hashlib.sha256(f"farm:{login.lower()}".encode()).hexdigest()[:12]
+
+
+def accept_farm(hub, issue: dict, uploads: list[dict], uploaders: dict, now: float) -> dict:
+    """Checks one issue with farm data; raises ValueError with the reason to refuse."""
+    author = issue["user"]["login"]
+    who = who_is(author)
+    if author.lower() in uploaders["banned"]:
+        raise ValueError("uploads of this account are not accepted")
+    if sum(1 for u in uploads if u["who"] == who and now - u["received"] < 86400) >= MAX_PER_DAY:
+        raise ValueError(f"more than {MAX_PER_DAY} uploads in 24 hours")
+    if author.lower() not in uploaders["trusted"] and now - hub.account_created(author) < MIN_ACCOUNT_AGE:
+        raise ValueError("GitHub accounts younger than 7 days cannot upload yet")
+    body = issue.get("body") or ""
+    client = re.search(r"^client: *(.+?) *$", body, re.M)
+    space = client_market({"client": client.group(1) if client else ""})
+    return {"issue": issue["number"], "who": who, "received": int(now), "market": space,
+            **farm_data.read_upload(body, now)}
+
+
+def process_farm(hub, data: pathlib.Path, now: float, defer_completion: bool = False) -> list[str]:
+    """Handles the open issues with farm data and writes the community files anew: a report grows old by itself."""
+    if not hasattr(hub, "farm_issues"):
+        return []
+    uploads, uploaders, report, accepted = farm_data.load(data), load_uploaders(data), [], []
+    issues = hub.farm_issues()
+    if not uploads and not issues:
+        return []
+    known = {u["issue"] for u in uploads}
+    for issue in issues:
+        number = issue["number"]
+        if number not in known:
+            try:
+                uploads.append(accept_farm(hub, issue, uploads, uploaders, now))
+            except HUB_ERRORS as exc:  # tried again at the next run
+                report.append(f"#{number} postponed: {exc}")
+                continue
+            except ValueError as exc:
+                report.append(f"refused #{number}: {exc}")
+                try:
+                    hub.comment(number, f"The farm data was refused: {exc}.")
+                    hub.close(number, completed=False)
+                except HUB_ERRORS as error:
+                    report.append(f"#{number} refusal pending: {error}")
+                continue
+            report.append(f"farm data of #{number} added")
+        accepted.append(number)
+    uploads = farm_data.prune(uploads, now)
+    farm_data.save(data, uploads)
+    farm_data.write(data / "shared", uploads)
+    if not defer_completion:
+        report += acknowledge_farm(hub, accepted)
+    return report
+
+
+def acknowledge_farm(hub, numbers) -> list[str]:
+    report = []
+    for number in numbers:
+        try:
+            hub.comment(number, "Added to the community's farm data. One report is shown in the game, a second one of "
+                                "another player makes it count.")
+            hub.close(number, completed=True)
+        except HUB_ERRORS as exc:
+            report.append(f"#{number} completion pending: {exc}")
+    return report
+
+
 def process(hub, data: pathlib.Path, now: float, defer_completion: bool = False) -> list[str]:
     """Handles the open upload issues and the waiting scans; returns a report."""
     shared = data / "shared"
@@ -878,6 +959,10 @@ def process(hub, data: pathlib.Path, now: float, defer_completion: bool = False)
         write_status(folder, [e for e in entries if market(e) == space], now,
                      {scope: at for (where, scope), at in published.items() if where == space},
                      RETAIL if space else PRODUCT)
+    try:
+        report += process_farm(hub, data, now, defer_completion)
+    except HUB_ERRORS as exc:  # the scans are saved all the same
+        report.append(f"farm data not read now: {exc}")
     # Workflows defer completion until the generated files have been pushed.
     if not defer_completion:
         report += acknowledge_entries(hub, accepted)
@@ -906,7 +991,11 @@ def complete_registered(hub, data: pathlib.Path) -> list[str]:
     """Complete only open issues already present in the persisted registry."""
     registered = {entry["issue"]: entry for entry in load_registry(data) if entry.get("issue") is not None}
     entries = [registered[issue["number"]] for issue in hub.scan_issues() if issue["number"] in registered]
-    return acknowledge_entries(hub, entries)
+    report = acknowledge_entries(hub, entries)
+    farm = {u["issue"] for u in farm_data.load(data)}
+    if farm:
+        report += acknowledge_farm(hub, [i["number"] for i in hub.farm_issues() if i["number"] in farm])
+    return report
 
 
 def main() -> None:

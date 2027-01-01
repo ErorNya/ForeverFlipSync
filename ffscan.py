@@ -850,14 +850,22 @@ def scan_directory(summaries):
                f"rows = {text.count(';') + 1}, checksum = {_hash(data)} }},")
 
 
+def _long_string(text: str) -> str:
+    level = 1
+    while "]" + "=" * level + "]" in text:
+        level += 1
+    eq = "=" * level
+    return f"[{eq}[{text}]{eq}]"
+
+
 def lua_data_file(summaries: list[str], generated: int, uploaded: list[str] | None = None,
-                  status: dict | None = None, latest: dict | None = None) -> str:
+                  status: dict | None = None, latest: dict | None = None, farm: str | None = None) -> str:
     """Data.lua of the ForeverFlip_Shared addon. `uploaded`: the scans ("scope@time") this helper
     uploaded, so the addon stops keeping them (Raw.lua). `status`: {scope: {checked_at, published_at,
     uploaders, reason}} from the data repository's status.json, so the addon can say when the community
     data was published, how many players' scans it rests on and why there is no community price. `latest`: {version, beta, page}, the newest
     Forever Flip release of the player's channel, so the addon can say an update is out (it has no
-    internet of its own)."""
+    internet of its own). `farm`: what other players tell about farming (farm_data.for_addon)."""
     lines = ["-- Written by the Forever Flip Sync helper. Do not edit: it is replaced on every update.",
              "ForeverFlipShared = {", f"    generated = {int(generated)},", "    uploaded = {"]
     for ident in uploaded or []:
@@ -877,13 +885,10 @@ def lua_data_file(summaries: list[str], generated: int, uploaded: list[str] | No
         if latest.get("page"):
             fields.append(f"page = {lua_string(str(latest['page']))}")
         lines.append(f"    latest = {{ {', '.join(fields)} }},")
+    if farm:
+        lines.append(f"    farm = {_long_string(farm)},")
     lines += ["    blocks = {", *scan_directory(summaries), "    },", "    scans = {"]
-    for text in summaries:
-        level = 1
-        while "]" + "=" * level + "]" in text:
-            level += 1
-        eq = "=" * level
-        lines.append(f"        [{eq}[{text}]{eq}],")
+    lines += [f"        {_long_string(text)}," for text in summaries]
     lines += ["    },", "}", ""]
     return "\n".join(lines)
 
