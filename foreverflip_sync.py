@@ -503,13 +503,14 @@ def send(hub: GitHub, state: dict, scan, ident: str, when: str, client: str, pac
 FARM_GAP = 15 * 60  # seconds between two uploads of farm data: a tour past ten merchants is one of them
 
 
-def share_farm(game: pathlib.Path, hub: GitHub, state: dict, paths=None, checkpoint=None) -> None:
+def share_farm(game: pathlib.Path, hub: GitHub, state: dict, paths=None, checkpoint=None, *, rates=False) -> None:
     """Sends what the addon noted about merchants and zones since the last time (farm_data.collect). The switch
     "Share farm data" decides whether it is called at all."""
     farm, now = state.setdefault("farm", {}), time.time()
     if farm.get("issue"):
         _follow_farm(hub, farm)
-    if paths is not None and not paths and not farm.get("waiting"):
+    week = int(now // farm_data.WEEK)
+    if paths is not None and not paths and not farm.get("waiting") and not (rates and farm.get("yield_week") != week):
         return
     if 0 <= now - farm.get("sent_at", 0) < FARM_GAP:
         farm["waiting"] = True
@@ -521,7 +522,7 @@ def share_farm(game: pathlib.Path, hub: GitHub, state: dict, paths=None, checkpo
         except OSError as exc:
             log(f"Cannot read {path}: {exc}")
     try:
-        lines, after = farm_data.collect(texts, farm, now)
+        lines, after = farm_data.collect(texts, farm, now, rates=rates)
     except ffscan.LuaError as exc:
         log(f"Cannot read the farm data: {exc}")
         return
@@ -532,6 +533,8 @@ def share_farm(game: pathlib.Path, hub: GitHub, state: dict, paths=None, checkpo
         farm.update(issue=number, sent_at=int(now), said=farm_data.describe(lines))
         farm.pop("refused", None)
         log(f"Shared farm data: {farm['said']} (issue #{number}).")
+    if rates:
+        farm["yield_week"] = week
     farm.update(after)
     farm.pop("waiting", None)
     if checkpoint:
@@ -1029,7 +1032,8 @@ def run_once(game: pathlib.Path, repo: str, state: dict, token: str | None, uplo
     if farm and token:
         progress("Sharing farm data…")
         try:
-            share_farm(game, GitHub(repo, token), state, paths=paths, checkpoint=checkpoint)
+            share_farm(game, GitHub(repo, token), state, paths=paths, checkpoint=checkpoint,
+                       rates=(config or {}).get("farmRates") is True)
         except (HTTPException, OSError, ValueError, KeyError, TypeError) as exc:
             state["farm"]["waiting"] = True
             ended = signed_out(exc)

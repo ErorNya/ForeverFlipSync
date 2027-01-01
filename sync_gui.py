@@ -1150,6 +1150,12 @@ class FarmQuestion:
         for line in self.LINES:
             tk.Label(body, text=line, wraplength=s(450), justify='left', font=f['body'], fg=C.text,
                      bg=C.panel).pack(anchor='w', pady=(s(6), 0))
+        self.rates = tk.BooleanVar(master=window, value=False)
+        self.rate_button = Switch(body, 'Also share weekly yields publicly', self.rates, None, f['switch'], s)
+        self.rate_button.pack(anchor='w', pady=(s(10), 0))
+        tk.Label(body, text='For completed weeks saved here, Sync sends the zone, goal, number of runs, time spent, '
+                 'stops, successful stops and quantities of target items. At least two runs and ten minutes per goal.',
+                 wraplength=s(450), justify='left', font=f['body'], fg=C.text, bg=C.panel).pack(anchor='w')
         actions = tk.Frame(body, bg=C.panel)
         actions.pack(fill='x', pady=(s(18), 0))
         self.yes = RoundButton(actions, 'Share', self.agree, f['button'], s, primary=True)
@@ -1162,7 +1168,10 @@ class FarmQuestion:
 
     def agree(self):
         self.window.destroy()
-        self.agreed()
+        if self.rates.get():
+            self.agreed(True)
+        else:
+            self.agreed()
 
 
 class SyncWindow:
@@ -2376,11 +2385,12 @@ class SyncWindow:
         """The player pressed Share farm data: the first time it asks what may be sent."""
         if self.farm.get() and not self.config.get('farm'):
             self.farm.set(False)
-            FarmQuestion(tk.Toplevel(self.root), lambda: self.set_farm(True))
+            FarmQuestion(tk.Toplevel(self.root), lambda rates=False: self.set_farm(True, rates))
         else:
             self.set_farm(self.farm.get())
 
-    def set_farm(self, on):
+    def set_farm(self, on, rates=False):
+        self.config['farmRates'] = on and rates is True
         self.farm.set(on)
         self.config['farm'] = on
         try:
@@ -2399,7 +2409,8 @@ class SyncWindow:
             self.farm_hint.set('Farm data: not shared. Nothing about your farming leaves this computer.')
         else:
             said = self.report.get('farm') or 'nothing to share yet'
-            self.farm_hint.set(f'Farm data: {said} · Public, with your GitHub name')
+            yields = 'Weekly yields on' if self.config.get('farmRates') is True else 'Turn off and on to add weekly yields'
+            self.farm_hint.set(f'Farm data: {said} · Public, with your GitHub name · {yields}')
 
     def refresh_share_state(self):
         """Sharing needs a GitHub sign-in: the switch is usable only then."""

@@ -10,6 +10,10 @@ The lines of an upload, numbers in base 10 unless said otherwise:
     H|<week>|<map>|<hour of the day>:<minutes> ...
     P|<map>|<item>|<x>,<y> <x>,<y> ...                                           (0 to 8099 across the map)
 
+    R|<UTC week>|<map>|<target>|<runs>|<seconds>|<stops>|<found>|<item>:<quantity> ...     (or - for none)
+
+Published R lines carry game, oldest week, map, target, contributors, hits per thousand, seconds per stop and
+median tenths of a unit per hour by item. Only completed weeks go out. Older readers ignore this optional line.
 The published file is FFM1 (FarmShare.load): S and P lines carry how many players said so, H lines hold 24 sums."""
 
 from __future__ import annotations
@@ -19,6 +23,7 @@ import json
 import pathlib
 import re
 import time
+from statistics import median
 
 import ffscan
 
@@ -28,6 +33,9 @@ FULL = 8099  # the largest number of a spot
 SHELVES, ITEMS, ZONES, PLACES = 60, 20, 80, 600  # of one upload
 KEEP_STOCK = 48  # hours
 KEEP_WEEKS = 8
+WEEK = 7 * 86400
+MIN_REPORTS = 3
+TARGET = r"(?:ore|herb|both|cloth|[1-9][0-9]{0,6})"
 KEEP_LINE = 8 * 86400  # an upload with nothing left in it is remembered so long, for the limits
 WEEK_MINUTES = 7 * 60  # one hour of the day in one week
 JOIN = 0.015  # shares of a map: reports this near to each other are one place
@@ -56,10 +64,10 @@ def this_week(now: float) -> int:
 
 # What Sync sends
 
-def collect(texts, sent: dict, now: float) -> tuple[list[str], dict]:
+def collect(texts, sent: dict, now: float, *, rates=False) -> tuple[list[str], dict]:
     """The lines of the next upload out of the accounts' saved files, and what `sent` is after it. A shelf goes
     once; the sums and places of a week once it is over."""
-    shelves, hours, places = {}, {}, {}
+    shelves, hours, places, samples = {}, {}, {}, {}
     week, hour = this_week(now), int(now // 3600)
     done = {mark: at for mark, at in (sent.get("shelves") or {}).items() if hour - at <= KEEP_STOCK}
     weeks = list(sent.get("weeks") or [])
@@ -76,6 +84,13 @@ def collect(texts, sent: dict, now: float) -> tuple[list[str], dict]:
             if mark not in done:
                 done[mark] = int(m[3])
                 shelves[m[1], m[2]] = max(shelves.get((m[1], m[2]), (0, "")), (int(m[3]), m[4]))
+        if rates is True:
+            utc = int(now // WEEK)
+            for n, value in _weeks(out.get("yields")):
+                mark = f"{account}:yields:{n}"
+                if utc - KEEP_WEEKS <= n < utc and mark not in weeks:
+                    weeks.append(mark)
+                    _totals(samples, n, value)
         for name, target in (("weeks", hours), ("fresh", places)):
             for n, value in _weeks(out.get(name)):
                 mark = f"{account}:{name}:{n}"
@@ -91,6 +106,13 @@ def collect(texts, sent: dict, now: float) -> tuple[list[str], dict]:
         left -= len(spots)
         if spots:
             lines.append(f"P|{area}|{item}|" + " ".join(f"{x},{y}" for x, y in spots))
+    for (n, area, what), (runs, secs, stops, hits, items) in sorted(samples.items(), reverse=True)[:ZONES]:
+        line = f"{n}|{area}|{what}|{runs}|{secs}|{stops}|{hits}|{_quantities(items)}"
+        try:
+            _read_sample(line, int(now // WEEK))
+        except ValueError:
+            continue
+        lines.append("R|" + line)
     return lines, {"shelves": done, "weeks": weeks[-100:]}
 
 
@@ -120,6 +142,57 @@ def _places(target: dict, _week: int, value) -> None:
             target.setdefault((int(m[1]), int(m[3])), set()).add(spot)
 
 
+def _quantities(items):
+    return " ".join(f"{i}:{q}" for i, q in sorted(items.items()) if q) or "-"
+
+
+def _read_sample(text, week):
+    m = re.fullmatch(rf"([0-9]{{1,6}})\|([1-9][0-9]{{0,5}})\|({TARGET})\|([0-9]{{1,5}})\|([0-9]{{1,6}})"
+                     r"\|([0-9]{1,6})\|([0-9]{1,6})\|(.{1,320})", text)
+    if not m:
+        raise ValueError
+    n, area, runs, secs, stops, hits = (int(m[k]) for k in (1, 2, 4, 5, 6, 7))
+    if not (week - KEEP_WEEKS <= n < week and 600 <= secs <= WEEK and 2 <= runs <= secs // 60
+            and 0 <= hits <= stops <= secs):
+        raise ValueError
+    counts = {}
+    if m[8] != "-":
+        for pair in m[8].split(" "):
+            parts = re.fullmatch(r"([1-9][0-9]{0,6}):([1-9][0-9]{0,6})", pair)
+            if not parts or int(parts[1]) in counts or len(counts) >= ITEMS:
+                raise ValueError
+            counts[int(parts[1])] = int(parts[2])
+    if sum(counts.values()) * 3600 > 10000 * secs:
+        raise ValueError
+    return [n, area, m[3], runs, secs, stops, hits, counts]
+
+
+def _totals(samples, n, value):
+    """Combine valid saved totals across local accounts. Never copy free text into an upload."""
+    for key, entry in value.items() if isinstance(value, dict) else ():
+        match = re.fullmatch(rf"([1-9][0-9]{{0,5}}):({TARGET})", str(key))
+        if not match or not isinstance(entry, dict):
+            continue
+        fields = [entry.get(k) for k in ("runs", "secs", "stops", "found")]
+        counts = entry.get("counts")
+        if counts == []:  # an empty Lua table
+            counts = {}
+        if not isinstance(counts, dict) or len(counts) > ITEMS:
+            continue
+        if not all(type(v) is int and 0 <= v <= WEEK for v in fields):
+            continue
+        if not all(type(i) is int and type(q) is int and 0 < i < 10**7 and 0 < q < 10**7 for i, q in counts.items()):
+            continue
+        runs, secs, stops, hits = fields
+        if not (1 <= runs <= secs // 60 and hits <= stops <= secs):
+            continue
+        total = samples.setdefault((n, int(match[1]), match[2]), [0, 0, 0, 0, {}])
+        for k, v in enumerate(fields):
+            total[k] += v
+        for item, qty in counts.items():
+            total[4][item] = total[4].get(item, 0) + qty
+
+
 def describe(lines: list[str]) -> str:
     """"2 merchants, 3 new places, the week by zone and hour": for the log and the window."""
     shops = sum(line.startswith("S|") for line in lines)
@@ -128,6 +201,8 @@ def describe(lines: list[str]) -> str:
             ((shops, "merchant", "merchants"), (spots, "new place", "new places")) if n]
     if any(line.startswith("H|") for line in lines):
         said.append("the week by zone and hour")
+    if any(line.startswith("R|") for line in lines):
+        said.append("weekly yields")
     return ", ".join(said)
 
 
@@ -143,9 +218,10 @@ def read_upload(body: str, now: float) -> dict:
     [[x, y], ...]]]} of an issue; ValueError says what is wrong with it."""
     out = {"stock": [], "hours": [], "places": []}
     hour, week, spots = int(now // 3600), int(now // 86400 // 7), 0
+    samples = set()
     for line in (body or "").replace("\r", "").split("\n"):
         kind, _, rest = line.partition("|")
-        if kind not in ("S", "H", "P") or not rest:
+        if kind not in ("S", "H", "P", "R") or not rest:
             continue
         fields = rest.split("|")
         try:
@@ -163,6 +239,13 @@ def read_upload(body: str, now: float) -> dict:
                     raise ValueError("a merchant was seen in the future")
                 if hour - at <= KEEP_STOCK:
                     out["stock"].append([house, int(npc), at, shelf])
+            elif kind == "R":
+                row = _read_sample(rest, week)
+                key = tuple(row[:3])
+                if key in samples or len(samples) >= ZONES:
+                    raise ValueError
+                samples.add(key)
+                out.setdefault("yields", []).append(row)
             elif kind == "H":
                 n, area, spent = int(fields[0]), int(fields[1]), {}
                 for pair in fields[2].split(" "):
@@ -207,7 +290,9 @@ def prune(uploads: list[dict], now: float) -> list[dict]:
     for u in uploads:
         u["stock"] = [s for s in u.get("stock", []) if hour - s[2] <= KEEP_STOCK]
         u["hours"] = [h for h in u.get("hours", []) if week - h[0] <= KEEP_WEEKS]
-        if u["stock"] or u["hours"] or u.get("places") or now - u["received"] < KEEP_LINE:
+        if "yields" in u:
+            u["yields"] = [row for row in u["yields"] if 1 <= week - row[0] <= KEEP_WEEKS]
+        if u["stock"] or u["hours"] or u.get("yields") or u.get("places") or now - u["received"] < KEEP_LINE:
             out.append(u)
     return out
 
@@ -219,10 +304,33 @@ def save(data: pathlib.Path, uploads: list[dict]) -> None:
     (folder / "farm.jsonl").write_text(text, encoding="utf-8")
 
 
+def _medians(samples, space):
+    """Each uploader has one vote, from their latest completed week. Include real zeroes."""
+    game = "wow" if space else "wowf"
+    for (area, what), people in sorted(samples.items()):
+        if len(people) < MIN_REPORTS:
+            continue
+        rows = list(people.values())
+        oldest = min(r[0] for r in rows)
+        ids = {int(i) for r in rows for i in r[7]}
+        if len(ids) > ITEMS:
+            continue
+        rates = [{int(i): q * 36000 / r[4] for i, q in r[7].items()} for r in rows]
+        units = {i: round(median(rate.get(i, 0) for rate in rates)) for i in ids}
+        # A run without a loop measures yield but says nothing about empty stops.
+        loops = [r for r in rows if r[5] >= 30]
+        hits = pace = 0
+        if len(loops) >= MIN_REPORTS:
+            hits = round(median(r[6] * 1000 / r[5] for r in loops))
+            pace = round(median(r[4] / r[5] for r in loops))
+        yield f"R|{game}|{oldest}|{area}|{what}|{len(rows)}|{hits}|{pace}|{_quantities(units)}"
+
+
 def published(uploads: list[dict], space: str) -> str:
     """The file of one market. Places are the same in every region of a game, so Retail's regions share them; stock
     and the usual hours are the region's own."""
     lines = [FORMAT]
+    samples = {}
     newest: dict[tuple, dict] = {}  # (house, npc, item): {who: (hour, left)}
     spent: dict[int, dict] = {}  # map: {who: {(week, hour of the day): minutes}}
     found: dict[tuple, list] = {}  # (map, item): [[x, y, {who}]]
@@ -236,6 +344,10 @@ def published(uploads: list[dict], space: str) -> str:
             mine = spent.setdefault(area, {}).setdefault(who, {})
             for h, minutes in hours.items():
                 mine[week, int(h)] = max(mine.get((week, int(h)), 0), minutes)
+        for row in u.get("yields", []) if own else ():
+            people = samples.setdefault((row[1], row[2]), {})
+            if who not in people or row[0] > people[who][0]:
+                people[who] = row
         if bool(u.get("market")) != bool(space):
             continue
         for area, item, spots in u.get("places", []):
@@ -267,12 +379,17 @@ def published(uploads: list[dict], space: str) -> str:
         if len(people) > 1:  # one player's hours are no habit of the zone
             sums = [sum(m for mine in people.values() for (_, h), m in mine.items() if h == at) for at in range(24)]
             lines.append(f"H|{area}|" + " ".join(map(str, sums)))
+    lines.extend(_medians(samples, space))
     return "\n".join(lines) + "\n"
 
 
 def write(shared: pathlib.Path, uploads: list[dict]) -> None:
     """farm.txt of every market that has farm data; a file is written only when it changed."""
     spaces = {u.get("market", "") for u in uploads}
+    # Clear the last expired estimate even when its market has no other reports.
+    for space in ["", *(f"retail-{region}" for region in ffscan.REGIONS)]:
+        if (shared / space / "farm.txt").exists():
+            spaces.add(space)
     for space in spaces:
         folder = shared / space if space else shared
         path, text = folder / "farm.txt", published(uploads, space)
@@ -287,5 +404,5 @@ def for_addon(text: str | None, scopes: set[str]) -> str | None:
     if not text or not text.startswith(FORMAT + "\n"):
         return None
     lines = [line for line in text.splitlines()[1:]
-             if line[:2] in ("P|", "H|") or line.startswith("S|") and line.split("|", 2)[1] in scopes]
+             if line[:2] in ("P|", "H|", "R|") or line.startswith("S|") and line.split("|", 2)[1] in scopes]
     return "\n".join([FORMAT, *lines]) + "\n" if lines else None

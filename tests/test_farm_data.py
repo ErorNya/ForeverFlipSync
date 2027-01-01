@@ -26,6 +26,100 @@ def saved(stock=(), weeks='', fresh=''):
             + '},\n["weeks"] = {\n' + weeks + '},\n["fresh"] = {\n' + fresh + '},\n},\n},\n}\nForeverFlipRaw = {\n}\n')
 
 
+def observations(n):
+    return saved().replace('["out"] = {\n', '''["out"] = {
+["yields"] = {
+[%d] = {
+["1429:2770"] = {
+["runs"] = 2,
+["secs"] = 1200,
+["stops"] = 40,
+["found"] = 16,
+["counts"] = {
+[2770] = 12,
+},
+},
+},
+},
+''' % n)
+
+
+class Rates(unittest.TestCase):
+    def setUp(self):
+        self.now = time.time()
+        self.n = int(self.now // farm_data.WEEK) - 1
+        self.line = f'R|{self.n}|1429|2770|2|1200|40|16|2770:12'
+
+    def test_separate_consent_only_completed_weeks_and_retries(self):
+        texts = [('A', observations(self.n))]
+        self.assertEqual(farm_data.collect(texts, {}, self.now)[0], [])
+        lines, sent = farm_data.collect(texts, {}, self.now, rates=True)
+        self.assertEqual(lines, [self.line])
+        self.assertEqual(farm_data.collect(texts, sent, self.now, rates=True)[0], [])
+        self.assertEqual(farm_data.collect([('A', observations(self.n + 1))], {}, self.now, rates=True)[0], [])
+        self.assertEqual(farm_data.collect([('A', texts[0][1].replace('"runs"] = 2', '"runs"] = 1'))],
+                                      {}, self.now, rates=True)[0], [])
+
+    def test_bad_samples_do_not_enter_the_registry(self):
+        for bad in ['1|1200|40|16|2770:12', '2|0|40|16|-', '2|1200|10|16|-', '2|1200|10|1|2770:1 2770:1',
+                    '2|1200|40|1|0:1', '2|1200|40|1|2770:9999999', '2|1200|40|1|Ada:1']:
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                farm_data.read_upload(f'R|{self.n}|1429|2770|{bad}', self.now)
+
+    def test_distinct_people_median_expiry_and_region_boundaries(self):
+        def sample(who, qty, market=''):
+            line = self.line.replace('2770:12', f'2770:{qty}' if qty else '-')
+            return dict(farm_data.read_upload(line, self.now), who=who, market=market, received=self.now)
+
+        group = [sample('a', 0), sample('a', 0), sample('b', 12), sample('c', 14, 'retail-eu')]
+        self.assertEqual(farm_data.published(group, ''), 'FFM1\n')
+        group.append(sample('d', 200))
+        output = farm_data.published(group, '')
+        self.assertEqual(output, f'FFM1\nR|wowf|{self.n}|1429|2770|3|400|30|2770:360\n')
+        self.assertEqual(farm_data.for_addon(output, set()), output)
+        self.assertEqual(farm_data.published(group, 'retail-eu'), 'FFM1\n')
+        self.assertEqual(farm_data.prune(group, self.now + 9 * 604800), [])
+
+    def test_two_runs_through_sync_to_a_fresh_addon(self):
+        sender = share("""
+        for i=1,2 do
+            local r=P.start({map=1429,what=2770})
+            r.secs,r.farmed=600,600
+            for j=1,20 do P.stop(j<=8) end
+            P.add('c:2770',6,'m') P.add('c:2835',3,'m') P.add('coin',800,'e')
+            P.finish()
+        end
+        """)
+
+        def encode(t):
+            if isinstance(t, str):
+                return ffscan.lua_string(t)
+            if isinstance(t, (int, float)):
+                return str(t)
+            return '{\n' + ''.join(f'[{encode(k)}] = {encode(v)},\n' for k, v in t.items()) + '}'
+
+        n = int(sender.globals().now // farm_data.WEEK)
+        out = sender.eval('P.saved().out.yields')
+        text = saved().replace('["out"] = {\n', '["out"] = {\n["yields"] = ' + encode(out) + ',\n')
+        now = sender.globals().now + farm_data.WEEK
+        lines, _ = farm_data.collect([('A', text)], {}, now, rates=True)
+        self.assertEqual(lines, [f'R|{n}|1429|2770|2|1200|40|16|2770:12'])
+        upload = farm_data.read_upload(farm_data.issue_body(lines, 'wowf 1.60.1', '4.0.0'), now)
+        text = farm_data.published([dict(upload, who=i) for i in 'abc'], '')
+        lua = share(ffscan.lua_data_file([], int(now), farm=farm_data.for_addon(text, set())) + """
+        now=now+604800
+        S.load(ForeverFlipShared.farm)
+        """)
+        self.assertEqual(lua.eval('P.rate(1429,2770)[2770]'), 30)
+        self.assertEqual(lua.eval('T.odds(1429,2770)'), (.4, 30))
+
+    def test_a_measurement_without_stops_affects_yield_only(self):
+        line = self.line.replace('|40|16|2770:12', '|0|0|-')
+        row = farm_data.read_upload(line, self.now)
+        text = farm_data.published([dict(row, who=who) for who in 'abc'], '')
+        self.assertEqual(text, f'FFM1\nR|wowf|{self.n}|1429|2770|3|0|0|-\n')
+
+
 class CollectTests(unittest.TestCase):
     def setUp(self):
         self.now = time.time()
@@ -115,6 +209,19 @@ class AggregateTests(unittest.TestCase):
         # Two days later the shelves are gone, the places are not.
         aggregate.process(hub, self.data, self.now + 3 * 86400)
         self.assertEqual([line[0] for line in self.lines()], ['F', 'P', 'P', 'H'])
+
+    def test_yields_stay_in_their_market_and_expire_even_after_the_last_upload(self):
+        for i, name in enumerate(('one', 'two', 'three')):
+            self.hub.upload_farm(i + 1, name, f'R|{self.week - 1}|2405|ore|2|1200|40|16|237359:20 237361:10',
+                                 client='wow 12.1.7 eu')
+        self.hub.upload_farm(4, 'four', f'R|{self.week - 1}|2405|ore|2|1200|40|16|237359:99', client='wow 12.1.7 us')
+        self.hub.upload_farm(5, 'five', f'R|{self.week - 1}|2405|ore|2|1200|40|16|2770:99')
+        aggregate.process(self.hub, self.data, self.now)
+        self.assertEqual(self.lines('retail-eu'), ['FFM1', f'R|wow|{self.week - 1}|2405|ore|3|400|30|237359:600 237361:300'])
+        self.assertEqual(self.lines('retail-us'), ['FFM1'])
+        self.assertEqual(self.lines(), ['FFM1'])
+        aggregate.process(self.hub, self.data, self.now + farm_data.WEEK * 9)
+        self.assertEqual(self.lines('retail-eu'), ['FFM1'])
 
     def test_refusals_and_retail(self):
         hub = self.hub
@@ -211,6 +318,18 @@ class SyncTests(unittest.TestCase):
         self.run_once(state, paths=[])
         self.assertIn('refused: GitHub accounts younger', helper.community_report(state)['farm'])
 
+    def test_old_farm_permission_and_download_only_keep_weekly_totals_local(self):
+        n = int(time.time() // farm_data.WEEK) - 1
+        (self.saves / 'ForeverFlip.lua').write_text(observations(n), encoding='utf-8')
+        state = {}
+        for active, option in ((True, {}), (True, {'farmRates': 'yes'}), (False, {'farmRates': True})):
+            helper.run_once(self.game, 'o/r', state, 'token', False, download=False, farm=active, config=option)
+        self.assertEqual(self.made, [])
+        helper.run_once(self.game, 'o/r', state, 'token', False, download=False, paths=[], farm=True, config={'farmRates': True})
+        self.assertEqual(len(self.made), 1)
+        self.assertIn(f'R|{n}|1429|2770|2|1200|40|16|2770:12', self.made[0][1])
+        self.assertNotIn('ACC', self.made[0][1])
+
     def test_the_way_from_one_addon_into_another(self):
         sender = share('''
         F.FarmStock.learn(1313,'Maria',{}) S.logShelf(1313,G.enc(785)..'.'..G.enc(2))
@@ -273,6 +392,18 @@ class WindowTests(unittest.TestCase):
             w.farm_button.toggle()
         self.assertEqual(len(asked), 1, 'turning it off asks nothing')
         self.assertIs(w.config['farm'], False)
+
+    def test_weekly_totals_start_unchecked_and_switching_off_clears_the_permission(self):
+        import tkinter
+        w = self.window
+        with patch.object(tkinter.Toplevel, 'grab_set'), patch.object(helper, 'save_json'):
+            question = self.gui.FarmQuestion(tkinter.Toplevel(self.root), lambda rates=False: w.set_farm(True, rates))
+            self.assertFalse(question.rates.get())
+            question.rate_button.toggle()
+            question.yes.click()
+            self.assertTrue(w.config['farmRates'])
+            w.set_farm(False)
+            self.assertFalse(w.config['farmRates'])
 
     def test_the_question_names_everything_that_is_sent(self):
         import tkinter
