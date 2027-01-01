@@ -817,6 +817,44 @@ class Exchange(unittest.TestCase):
         with self.assertRaises(site_link.LinkError):
             self.run_pass(state)
 
+    def test_what_the_site_skipped_goes_up_once_the_plan_allows_it(self):
+        ordinary, state, answer = self.site, {}, {}
+
+        def planned(site, path, body=None, token=None, **_):
+            response = ordinary(site, path, body, token)
+            if path.startswith("/api/sync/feed") and scope:
+                response["sync_scope"] = scope
+            return {**response, **answer} if path == "/api/sync/journal" else response
+
+        def uploads():
+            return [len(body["entries"]) for path, body, _ in self.calls if path == "/api/sync/journal"]
+
+        self.site = planned
+        # A Sync without upload scopes counted every answer as stored, also on a plan without the journal.
+        scope = None
+        self.run_pass(state)
+        del state["site"]["upload_scope"]
+        for scope, expected in (("basic", []), ("journal", [2]), ("journal", [])):
+            with self.subTest(scope=scope):
+                self.calls.clear()
+                self.run_pass(state)
+                self.assertEqual(uploads(), expected)
+        # The plan ends between the feed and the upload.
+        state, answer = {}, {"skipped": True, "sync_scope": "basic", "added": 0}
+        with self.assertRaisesRegex(site_link.LinkError, "settings changed"):
+            self.run_pass(state)
+        self.assertFalse(state["site"].get("read") or state["site"]["journal"])
+        answer = {}
+        self.calls.clear()
+        self.assertEqual((self.run_pass(state)["sent"], uploads()), (2, [2]))
+
+    def test_a_skipped_character_is_sent_again(self):
+        with patch.object(site_link, "_call", return_value={"skipped": True, "sync_scope": "journal", "stored": 0}):
+            link = {}
+            with self.assertRaisesRegex(site_link.LinkError, "settings changed"):
+                site_link._send_profiles("https://s", "tok", "agent", link, self.saved, b"key", rows=[{"level": 60}])
+            self.assertEqual(link["profiles"], {})
+
     def test_prices_and_plans_come_in_and_the_journal_goes_out_once(self):
         state = {}
         with patch.object(site_link, "read_chars", wraps=site_link.read_chars) as read:

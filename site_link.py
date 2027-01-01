@@ -884,6 +884,12 @@ def listing_snapshots(chars, key, now):
                 yield packet
 
 
+def _require_stored(ack) -> None:
+    """The site answers an upload the plan does not hold with `skipped`. Counted as sent, it would never go up again."""
+    if ack.get("skipped") is True:
+        raise LinkError("The site's Sync settings changed. Try again.")
+
+
 def _send_profiles(site, token, agent, link, path, key, *, rows=None) -> None:
     """Characters go up when they change. A site without the profile route is left alone."""
     if rows is None:
@@ -899,8 +905,9 @@ def _send_profiles(site, token, agent, link, path, key, *, rows=None) -> None:
         return
     try:
         for start in range(0, len(rows), PROFILES):
-            _call(site, "/api/sync/profile", {"characters": rows[start:start + PROFILES]}, token=token, agent=agent,
-                  timeout=60)
+            ack = _call(site, "/api/sync/profile", {"characters": rows[start:start + PROFILES]}, token=token,
+                        agent=agent, timeout=60)
+            _require_stored(ack)
     except LinkError as exc:
         if "answered 404" in str(exc):
             return
@@ -938,7 +945,7 @@ def exchange(game: pathlib.Path, folder: pathlib.Path, site: str, token: str, st
     prices, plans, sells, fresh = [], [], [], False
     missing = []
     tracking, generation = None, 0
-    upload_scope = None
+    upload_scope, scoped = None, False
     identity = None
     written = []
     locked = False
@@ -995,6 +1002,7 @@ def exchange(game: pathlib.Path, folder: pathlib.Path, site: str, token: str, st
             raise LinkError("The linked account changed while reading auction houses. Try again.")
         identity = account
         # Older servers allow the journal and profile, with separate listing consent.
+        scoped = scoped or "sync_scope" in feed
         access = feed.get("sync_scope", "full")
         if access not in ("basic", "journal", "listings", "full") or upload_scope not in (None, access):
             raise LinkError("The site's Sync settings changed. Try again.")
@@ -1133,6 +1141,10 @@ def exchange(game: pathlib.Path, folder: pathlib.Path, site: str, token: str, st
         for field in ("journal", "read", "listing_read", "profiles"):
             link.pop(field, None)
         link["destination"] = fingerprint
+    if scoped and "upload_scope" not in link:
+        # Earlier versions counted what the site skipped as sent. The site keeps each entry once, so all of it goes again.
+        for field in ("journal", "read", "profiles"):
+            link.pop(field, None)
     sent = link.setdefault("journal", {})
     if upload_scope == "full" and link.get("upload_scope", "full") != "full":
         # A newly allowed profile needs a pass even when the game has not saved again.
@@ -1166,7 +1178,8 @@ def exchange(game: pathlib.Path, folder: pathlib.Path, site: str, token: str, st
             old = {} if upgrade else sent
             newest = dict(old)
             for batch in _journal_batches(_journal_rows(chars, key, old, newest)):
-                _call(site, "/api/sync/journal", {"entries": batch}, token=token, agent=agent, timeout=120)
+                _require_stored(_call(site, "/api/sync/journal", {"entries": batch}, token=token, agent=agent,
+                                      timeout=120))
                 sent_total += len(batch)
             for owner, at in newest.items():
                 sent[owner] = max(sent.get(owner, 0), at)
