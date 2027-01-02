@@ -845,6 +845,9 @@ def process_farm(hub, data: pathlib.Path, now: float, defer_completion: bool = F
     issues = hub.farm_issues()
     if not uploads and not issues:
         return []
+    # Places never grow old: what an account sent before it was banned has to go with it.
+    banned = {who_is(login) for login in uploaders["banned"]}
+    uploads = [u for u in uploads if u["who"] not in banned]
     known = {u["issue"] for u in uploads}
     for issue in issues:
         number = issue["number"]

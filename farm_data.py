@@ -7,14 +7,15 @@ and writes `shared/farm.txt` (`shared/retail-eu/farm.txt`), which every Sync put
 The lines of an upload, numbers in base 10 unless said otherwise:
 
     S|<auction house>|<merchant>|<hour since 1970>|<item>.<left>:<item>.<left>   (item and left in base 36)
-    H|<week>|<map>|<hour of the day>:<minutes> ...
+    H|<UTC week>|<map>|<hour of the day, UTC>:<minutes> ...
     P|<map>|<item>|<x>,<y> <x>,<y> ...                                           (0 to 8099 across the map)
 
     R|<UTC week>|<map>|<target>|<runs>|<seconds>|<stops>|<found>|<item>:<quantity> ...     (or - for none)
 
 Published R lines carry game, oldest week, map, target, contributors, hits per thousand, seconds per stop and
 median tenths of a unit per hour by item. Only completed weeks go out. Older readers ignore this optional line.
-The published file is FFM1 (FarmShare.load): S and P lines carry how many players said so, H lines hold 24 sums."""
+The published file is FFM1 (FarmShare.load): S and P lines carry how many players said so, H lines hold the sums of
+the 24 hours of a UTC day, because one file serves players of every time zone."""
 
 from __future__ import annotations
 
@@ -31,6 +32,9 @@ TITLE = "Farm upload:"
 FORMAT = "FFM1"
 FULL = 8099  # the largest number of a spot
 SHELVES, ITEMS, ZONES, PLACES = 60, 20, 80, 600  # of one upload
+LETTERS = 60_000  # of the lines of one upload: GitHub takes 65,536 in an issue
+SPOTS = 100  # in one line, so that many places can be divided between uploads
+WAITING = 2000  # lines kept for the next uploads
 KEEP_STOCK = 48  # hours
 KEEP_WEEKS = 8
 WEEK = 7 * 86400
@@ -65,10 +69,10 @@ def this_week(now: float) -> int:
 # What Sync sends
 
 def collect(texts, sent: dict, now: float, *, rates=False) -> tuple[list[str], dict]:
-    """The lines of the next upload out of the accounts' saved files, and what `sent` is after it. A shelf goes
-    once; the sums and places of a week once it is over."""
+    """What is new in the accounts' saved files as lines for the next uploads (batch), and what `sent` is after it.
+    A shelf goes once; the sums and places of a week once it is over."""
     shelves, hours, places, samples = {}, {}, {}, {}
-    week, hour = this_week(now), int(now // 3600)
+    week, utc, hour = this_week(now), int(now // WEEK), int(now // 3600)
     done = {mark: at for mark, at in (sent.get("shelves") or {}).items() if hour - at <= KEEP_STOCK}
     weeks = list(sent.get("weeks") or [])
     for account, text in texts:
@@ -85,35 +89,64 @@ def collect(texts, sent: dict, now: float, *, rates=False) -> tuple[list[str], d
                 done[mark] = int(m[3])
                 shelves[m[1], m[2]] = max(shelves.get((m[1], m[2]), (0, "")), (int(m[3]), m[4]))
         if rates is True:
-            utc = int(now // WEEK)
             for n, value in _weeks(out.get("yields")):
                 mark = f"{account}:yields:{n}"
                 if utc - KEEP_WEEKS <= n < utc and mark not in weeks:
                     weeks.append(mark)
                     _totals(samples, n, value)
-        for name, target in (("weeks", hours), ("fresh", places)):
+        for name, target, this in (("hours", hours, utc), ("fresh", places, week)):
             for n, value in _weeks(out.get(name)):
                 mark = f"{account}:{name}:{n}"
-                if week - KEEP_WEEKS <= n < week and mark not in weeks:
+                if this - KEEP_WEEKS <= n < this and mark not in weeks:
                     weeks.append(mark)
-                    (_hours if name == "weeks" else _places)(target, n, value)
-    lines = [f"S|{house}|{npc}|{at}|{items}" for (house, npc), (at, items) in sorted(shelves.items())[:SHELVES]]
+                    (_hours if name == "hours" else _places)(target, n, value)
+    lines = [f"S|{house}|{npc}|{at}|{items}" for (house, npc), (at, items) in sorted(shelves.items())]
     lines += [f"H|{n}|{area}|" + " ".join(f"{h}:{m}" for h, m in sorted(spent.items()))
-              for (n, area), spent in sorted(hours.items())[:ZONES]]
-    left = PLACES
+              for (n, area), spent in sorted(hours.items())]
     for (area, item), spots in sorted(places.items()):
-        spots = sorted(spots)[:left]
-        left -= len(spots)
-        if spots:
-            lines.append(f"P|{area}|{item}|" + " ".join(f"{x},{y}" for x, y in spots))
-    for (n, area, what), (runs, secs, stops, hits, items) in sorted(samples.items(), reverse=True)[:ZONES]:
+        spots = [f"{x},{y}" for x, y in sorted(spots)]
+        lines += [f"P|{area}|{item}|" + " ".join(spots[i:i + SPOTS]) for i in range(0, len(spots), SPOTS)]
+    for (n, area, what), (runs, secs, stops, hits, items) in sorted(samples.items(), reverse=True):
         line = f"{n}|{area}|{what}|{runs}|{secs}|{stops}|{hits}|{_quantities(items)}"
         try:
-            _read_sample(line, int(now // WEEK))
+            _read_sample(line, utc)
         except ValueError:
             continue
         lines.append("R|" + line)
     return lines, {"shelves": done, "weeks": weeks[-100:]}
+
+
+def batch(waiting: list[str], now: float, *, rates=False) -> tuple[list[str], list[str]]:
+    """What of the waiting lines goes into one upload and what stays for the next one. Out go lines that say
+    nothing any more: a shelf seen again since, weeks and stock too old, and yields once their switch is off."""
+    newest = {}
+    for line in waiting:
+        if line.startswith("S|") and line.count("|") == 4:
+            _, house, npc, at, _ = line.split("|")
+            if int(at) >= newest.get((house, npc), (0, ""))[0]:
+                newest[house, npc] = (int(at), line)
+    shelves = {line for _, line in newest.values()}
+    room = {"S": SHELVES, "H": ZONES, "P": PLACES, "R": ZONES}
+    taken, left, goals, letters = [], [], [], 0
+    for line in dict.fromkeys(waiting):
+        kind = line[:1]
+        if kind == "S" and line not in shelves or kind == "R" and not rates:
+            continue
+        try:
+            read_upload(line, now)  # one line the repository refuses would take the others with it
+        except ValueError:
+            continue
+        size = line.count(",") if kind == "P" else 1
+        goal = line.split("|")[1:4] if kind == "R" else None
+        if size > room[kind] or letters + len(line) >= LETTERS or goal in goals:
+            left.append(line)
+            continue
+        room[kind] -= size
+        letters += len(line) + 1
+        if goal:
+            goals.append(goal)
+        taken.append(line)
+    return taken, left[-WAITING:]
 
 
 def _values(value) -> list:
@@ -152,7 +185,7 @@ def _read_sample(text, week):
     if not m:
         raise ValueError
     n, area, runs, secs, stops, hits = (int(m[k]) for k in (1, 2, 4, 5, 6, 7))
-    if not (week - KEEP_WEEKS <= n < week and 600 <= secs <= WEEK and 2 <= runs <= secs // 60
+    if not (n < week and 600 <= secs <= WEEK and 2 <= runs <= secs // 60
             and 0 <= hits <= stops <= secs):
         raise ValueError
     counts = {}
@@ -245,7 +278,8 @@ def read_upload(body: str, now: float) -> dict:
                 if key in samples or len(samples) >= ZONES:
                     raise ValueError
                 samples.add(key)
-                out.setdefault("yields", []).append(row)
+                if week - row[0] <= KEEP_WEEKS:
+                    out.setdefault("yields", []).append(row)
             elif kind == "H":
                 n, area, spent = int(fields[0]), int(fields[1]), {}
                 for pair in fields[2].split(" "):
@@ -253,9 +287,10 @@ def read_upload(body: str, now: float) -> dict:
                     if not 0 <= h < 24 or not 0 < minutes <= WEEK_MINUTES:
                         raise ValueError
                     spent[h] = minutes
-                if not week - KEEP_WEEKS <= n <= week:
-                    raise ValueError("a week is not over or too old")
-                out["hours"].append([n, area, spent])
+                if n > week:
+                    raise ValueError("a week is not over")
+                if week - n <= KEEP_WEEKS:
+                    out["hours"].append([n, area, spent])
             else:
                 area, item, found = int(fields[0]), int(fields[1]), []
                 for pair in fields[2].split(" "):
@@ -312,11 +347,10 @@ def _medians(samples, space):
             continue
         rows = list(people.values())
         oldest = min(r[0] for r in rows)
-        ids = {int(i) for r in rows for i in r[7]}
-        if len(ids) > ITEMS:
-            continue
         rates = [{int(i): q * 36000 / r[4] for i, q in r[7].items()} for r in rows]
-        units = {i: round(median(rate.get(i, 0) for rate in rates)) for i in ids}
+        units = {i: round(median(rate.get(i, 0) for rate in rates)) for i in {i for rate in rates for i in rate}}
+        # Counted after the median: what one uploader alone names cannot fill the line.
+        units = dict(sorted(units.items(), key=lambda unit: (-unit[1], unit[0]))[:ITEMS])
         # A run without a loop measures yield but says nothing about empty stops.
         loops = [r for r in rows if r[5] >= 30]
         hits = pace = 0

@@ -35,7 +35,9 @@ beside the file on GitHub.
   intact) and shared through a secret gist and an issue in the
   [data repository](https://github.com/ErorNya/ForeverFlip-Data).
 - **Farm data.** Off until you turn on **Share farm data publicly** and agree to what it lists. Sync then opens an issue in the data repository, at most
-  every 15 minutes, with merchant stock and, after a week ends, new ore and herb locations and minutes spent by zone and hour. Your GitHub name is public on each issue.
+  every 15 minutes and 40 times a day, with merchant stock and, after a week ends, new ore and herb locations and minutes spent by zone and hour of a UTC day. Your GitHub name is public on each
+  issue. Merchant stock names your realm and faction, the merchant and the hour you saw it, so anyone can see where the account behind that name plays and when it was there.
+  What does not fit into one upload goes with the next. An upload refused because your GitHub account is younger than 7 days or has sent too much that day goes out again a day later.
   The upload leaves out your character, gold, bags and individual runs. The aggregator uses a hash of the GitHub name in its registry. Everyone can download `farm.txt`.
   A place needs two players before it can enter a loop.
 - **Also share weekly yields publicly** starts off. If you already share Farm data, turn that switch off and back on to see the choice.

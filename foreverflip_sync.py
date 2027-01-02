@@ -304,8 +304,12 @@ class GitHub:
         return self.request("GET", f"/repos/{self.repo}/issues/{number}")
 
     def last_comment(self, number: int) -> str:
+        """The data repository's own answer: its workflow's or its owner's. Anybody on GitHub can comment on the
+        issue, and the window shows this text to the player."""
         comments = self.request("GET", f"/repos/{self.repo}/issues/{number}/comments?per_page=100") or []
-        return comments[-1]["body"] if comments else ""
+        own = [c["body"] for c in comments if (c.get("user") or {}).get("login") == "github-actions[bot]"
+               or c.get("author_association") in ("OWNER", "MEMBER", "COLLABORATOR")]
+        return own[-1] if own else ""
 
 
 # Upload
@@ -501,18 +505,30 @@ def send(hub: GitHub, state: dict, scan, ident: str, when: str, client: str, pac
 
 
 FARM_GAP = 15 * 60  # seconds between two uploads of farm data: a tour past ten merchants is one of them
+FARM_DAY = 40  # uploads in 24 hours; the data repository takes 48 of an account (aggregate.MAX_PER_DAY)
+FARM_AGAIN = 24 * 3600  # seconds until refused farm data goes again
+FARM_OPEN = 20  # uploads followed at a time
+# The refusals that pass by themselves (aggregate.accept_farm).
+FARM_PASSING = re.compile(r"younger than \d+ days|uploads in 24 hours")
+
+
+def _farm_turn(farm: dict, now: float) -> bool:
+    """Whether another upload of farm data may go now."""
+    farm["times"] = [at for at in farm.get("times") or [] if 0 <= now - at < 86400]
+    return not (0 <= now - farm.get("sent_at", 0) < FARM_GAP or len(farm["times"]) >= FARM_DAY
+                or 0 < farm.get("retry_at", 0) - now <= FARM_AGAIN)
 
 
 def share_farm(game: pathlib.Path, hub: GitHub, state: dict, paths=None, checkpoint=None, *, rates=False) -> None:
     """Sends what the addon noted about merchants and zones since the last time (farm_data.collect). The switch
-    "Share farm data" decides whether it is called at all."""
+    "Share farm data" decides whether it is called at all. What one upload cannot hold waits in `queue`, and what
+    was sent stays in `open` until the data repository answers."""
     farm, now = state.setdefault("farm", {}), time.time()
-    if farm.get("issue"):
-        _follow_farm(hub, farm)
+    _follow_farm(hub, farm, now)
     week = int(now // farm_data.WEEK)
     if paths is not None and not paths and not farm.get("waiting") and not (rates and farm.get("yield_week") != week):
         return
-    if 0 <= now - farm.get("sent_at", 0) < FARM_GAP:
+    if not _farm_turn(farm, now):
         farm["waiting"] = True
         return
     texts = []
@@ -522,39 +538,48 @@ def share_farm(game: pathlib.Path, hub: GitHub, state: dict, paths=None, checkpo
         except OSError as exc:
             log(f"Cannot read {path}: {exc}")
     try:
-        lines, after = farm_data.collect(texts, farm, now, rates=rates)
+        new, after = farm_data.collect(texts, farm, now, rates=rates)
     except ffscan.LuaError as exc:
         log(f"Cannot read the farm data: {exc}")
         return
+    farm.update(after, queue=[*(farm.get("queue") or []), *new])
+    if rates:
+        farm["yield_week"] = week
+    lines, rest = farm_data.batch(farm["queue"], now, rates=rates)
     if lines:
         client = client_line(game)
         title = f"{farm_data.TITLE} {ffscan.market_of(client) or 'forever'} {time.strftime('%Y-%m-%d %H:%M', time.gmtime(now))}"
         number = hub.create_issue(title, farm_data.issue_body(lines, client, VERSION))["number"]
-        farm.update(issue=number, sent_at=int(now), said=farm_data.describe(lines))
+        farm.update(sent_at=int(now), said=farm_data.describe(lines), times=[*farm["times"], int(now)],
+                    open=[*(farm.get("open") or []), {"issue": number, "lines": lines}][-FARM_OPEN:])
         farm.pop("refused", None)
         log(f"Shared farm data: {farm['said']} (issue #{number}).")
-    if rates:
-        farm["yield_week"] = week
-    farm.update(after)
-    farm.pop("waiting", None)
+    farm["queue"] = rest
+    farm["waiting"] = bool(rest)
     if checkpoint:
         checkpoint()
 
 
-def _follow_farm(hub: GitHub, farm: dict) -> None:
-    """Whether the data repository took the last farm upload: a refusal is shown in the window."""
-    try:
-        if hub.issue(farm["issue"])["state"] != "closed":
-            return
-        answer = hub.last_comment(farm["issue"])
-    except urllib.error.HTTPError as exc:
-        if exc.code not in (404, 410):
-            raise
-        answer = ""
-    farm.pop("issue")
-    if "refused" in answer.lower():
-        farm["refused"] = answer.partition(":")[2].strip() or answer
-        log(f"Farm data: {answer}")
+def _follow_farm(hub: GitHub, farm: dict, now: float) -> None:
+    """Whether the data repository took the farm uploads. A refusal is shown in the window, and what was refused
+    for a reason that passes goes again a day later."""
+    if farm.get("issue"):  # sent by Sync before it kept the lines
+        farm["open"] = [*(farm.get("open") or []), {"issue": farm.pop("issue"), "lines": []}]
+    for sent in list(farm.get("open") or []):
+        try:
+            if hub.issue(sent["issue"])["state"] != "closed":
+                continue
+            answer = hub.last_comment(sent["issue"])
+        except urllib.error.HTTPError as exc:
+            if exc.code not in (404, 410):
+                raise
+            answer = ""
+        farm["open"].remove(sent)
+        if "refused" in answer.lower():
+            farm["refused"] = answer.partition(":")[2].strip() or answer
+            log(f"Farm data: {answer}")
+            if FARM_PASSING.search(answer):
+                farm.update(queue=[*sent["lines"], *(farm.get("queue") or [])], retry_at=int(now) + FARM_AGAIN, waiting=True)
 
 
 def upload_new_scans(game: pathlib.Path, hub: GitHub, state: dict, paths=None, checkpoint=None) -> None:
@@ -868,6 +893,15 @@ def download_shared(game: pathlib.Path, repo: str, uploaded: list[str] | None = 
             extra = {}
         wanted.append((scope, extra))
 
+    def fetch_farm():
+        # Farm data is an extra: the prices that came are written without it.
+        path = market_path(market, "farm.txt")
+        try:
+            return fetch_shared(repo, path)
+        except (HTTPException, OSError, ValueError) as exc:
+            log(f"Farm data of other players cannot be read now: {describe(exc)}.")
+            return _SHARED.get(RAW_URL.format(repo=repo, file=path), (None, None))[1]
+
     def fetch(scope):
         # The repository names the file: the rule for realm names outside ASCII changed after Sync 0xAGb2.
         name = (markets.get(scope) or {}).get("file")
@@ -876,7 +910,7 @@ def download_shared(game: pathlib.Path, repo: str, uploaded: list[str] | None = 
         return fetch_shared(repo, urllib.parse.quote(market_path(market, name)))
     # The houses' files come at once, not one after another: each is a separate request.
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
-        farm = pool.submit(fetch_shared, repo, market_path(market, "farm.txt"))
+        farm = pool.submit(fetch_farm)
         bodies = list(pool.map(fetch, [scope for scope, _ in wanted]))
     # Scans of a house the installed site pack covers are dropped by the pack's loader before the
     # addon reads them: written here they only made Data.lua several megabytes larger.

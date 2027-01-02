@@ -1,5 +1,6 @@
 """Farm data on its way: the addon's saved file, Sync's upload, the data repository and back into the addon."""
 
+import io
 import json
 import pathlib
 import tempfile
@@ -20,10 +21,10 @@ HOUR = 3600
 SPOT = farm_data._text((7290, 405))
 
 
-def saved(stock=(), weeks='', fresh=''):
+def saved(stock=(), hours='', fresh=''):
     shelves = ''.join(f'{ffscan.lua_string(line)}, -- [1]\n' for line in stock)
     return ('\nForeverFlipData = {\n["farm"] = {\n["loot"] = {\n["x"] = 1,\n},\n["out"] = {\n["stock"] = {\n' + shelves
-            + '},\n["weeks"] = {\n' + weeks + '},\n["fresh"] = {\n' + fresh + '},\n},\n},\n}\nForeverFlipRaw = {\n}\n')
+            + '},\n["hours"] = {\n' + hours + '},\n["fresh"] = {\n' + fresh + '},\n},\n},\n}\nForeverFlipRaw = {\n}\n')
 
 
 def observations(n):
@@ -113,6 +114,22 @@ class Rates(unittest.TestCase):
         self.assertEqual(lua.eval('P.rate(1429,2770)[2770]'), 30)
         self.assertEqual(lua.eval('T.odds(1429,2770)'), (.4, 30))
 
+    def test_what_one_player_adds_does_not_remove_the_yields_of_a_zone(self):
+        def sample(who, items):
+            return dict(farm_data.read_upload(self.line.replace('2770:12', items), self.now), who=who, received=self.now)
+
+        group = [sample(who, '2770:12') for who in 'abc']
+        junk = ' '.join(f'{9000 + i}:1' for i in range(20))
+        line = f'R|wowf|{self.n}|1429|2770|4|400|30|2770:360'
+        self.assertEqual(farm_data.published([*group, sample('d', '2770:12')], ''), f'FFM1\n{line}\n')
+        group.append(sample('d', junk))
+        self.assertEqual(farm_data.published(group, ''), f'FFM1\n{line}\n')
+        # Two of three name each of 30 things: the line keeps the 20 that bring the most.
+        lists = ([*range(20)], [*range(10, 30)], [*range(10), *range(20, 30)])
+        many = [sample(who, ' '.join(f'{100 + i}:{i + 1}' for i in ids)) for who, ids in zip('abc', lists)]
+        items = farm_data.published(many, '').split('|')[-1].split()
+        self.assertEqual([int(pair.split(':')[0]) for pair in items], [*range(110, 130)])
+
     def test_a_measurement_without_stops_affects_yield_only(self):
         line = self.line.replace('|40|16|2770:12', '|0|0|-')
         row = farm_data.read_upload(line, self.now)
@@ -124,21 +141,50 @@ class CollectTests(unittest.TestCase):
     def setUp(self):
         self.now = time.time()
         self.hour, self.week = int(self.now // HOUR), farm_data.this_week(self.now)
+        self.utc = int(self.now // farm_data.WEEK)
 
     def test_a_shelf_goes_once_and_a_week_when_it_is_over(self):
-        week = self.week
+        week, utc = self.week, self.utc
         text = saved([f'Realm-Alliance|1313|{self.hour - 3}|lt.2:lu.0', f'Realm-Alliance|1313|{self.hour - 1}|lt.1',
                       f'Realm-Alliance|99|{self.hour - 60}|lt.1', 'broken'],
-                     f'[{week}] = {{\n["1429:20"] = 600,\n}},\n[{week - 1}] = {{\n["1429:20"] = 5400,\n["1429:21"] = 20,\n}},\n',
+                     f'[{utc}] = {{\n["1429:20"] = 600,\n}},\n[{utc - 1}] = {{\n["1429:20"] = 5400,\n["1429:21"] = 20,\n}},\n',
                      f'[{week}] = "1429 {SPOT} 2770\\n",\n[{week - 1}] = "1433 {SPOT} 2771\\n1433 bad 5\\n",\n')
         lines, sent = farm_data.collect([('A', text)], {}, self.now)
-        self.assertEqual(lines, [f'S|Realm-Alliance|1313|{self.hour - 1}|lt.1', f'H|{week - 1}|1429|20:90',
+        self.assertEqual(lines, [f'S|Realm-Alliance|1313|{self.hour - 1}|lt.1', f'H|{utc - 1}|1429|20:90',
                                  'P|1433|2771|7290,405'])
         self.assertEqual(farm_data.describe(lines), '1 merchant, 1 new place, the week by zone and hour')
         self.assertEqual(farm_data.collect([('A', text)], json.loads(json.dumps(sent)), self.now)[0], [])
         # The running week leaves once it is over.
         later, _ = farm_data.collect([('A', text)], sent, self.now + 7 * 86400)
-        self.assertEqual(later, [f'H|{week}|1429|20:10', 'P|1429|2770|7290,405'])
+        self.assertEqual(later, [f'H|{utc}|1429|20:10', 'P|1429|2770|7290,405'])
+
+    def test_hours_counted_by_the_players_own_clock_stay_here(self):
+        # An addon from before kept them under "weeks": nobody can tell which hour of the day it was elsewhere.
+        text = saved(hours=f'[{self.utc - 1}] = {{\n["1429:20"] = 5400,\n}},\n').replace('["hours"]', '["weeks"]')
+        self.assertEqual(farm_data.collect([('A', text)], {}, self.now)[0], [])
+
+    def test_what_does_not_fit_into_one_upload_waits_for_the_next(self):
+        stock = [f'Realm-Alliance|{n}|{self.hour - 1}|lt.2' for n in range(1, 76)]
+        spots = ''.join(f'1429 {farm_data._text((n, n))} 2770\\n' for n in range(700))
+        text = saved(stock, fresh=f'[{self.week - 1}] = "{spots}",\n')
+        lines, sent = farm_data.collect([('A', text)], {}, self.now)
+        self.assertEqual(farm_data.collect([('A', text)], sent, self.now)[0], [])
+        uploads = []
+        while lines:
+            first, lines = farm_data.batch(lines, self.now)
+            uploads.append(farm_data.read_upload(farm_data.issue_body(first, 'wowf 1.60.1', '4.0.0'), self.now))
+        self.assertEqual(len(uploads), 2)
+        self.assertEqual(sorted(s[1] for u in uploads for s in u['stock']), list(range(1, 76)))
+        self.assertEqual(len({tuple(spot) for u in uploads for p in u['places'] for spot in p[2]}), 700)
+
+    def test_what_waits_too_long_is_left_out(self):
+        old, new = (f'S|Realm-Alliance|1313|{self.hour - n}|lt.{n}' for n in (5, 2))
+        gone, rate = f'S|Realm-Alliance|7|{self.hour - 60}|lt.1', f'R|{self.utc - 1}|1429|2770|2|1200|40|16|2770:12'
+        stale, place = f'H|{self.utc - 9}|1429|20:90', 'P|1429|2770|1,1'
+        waiting = [old, gone, new, stale, place, place, rate, 'S|broken', rate.replace(':12', ':13')]
+        self.assertEqual(farm_data.batch(waiting, self.now), ([new, place], []), 'yields have a switch of their own')
+        self.assertEqual(farm_data.batch(waiting, self.now, rates=True),
+                         ([new, place, rate], [rate.replace(':12', ':13')]), 'one line a zone and goal')
 
     def test_a_save_without_farm_data_sends_nothing(self):
         self.assertEqual(farm_data.collect([('A', 'ForeverFlipData = {\n["settings"] = {\n},\n}\n')], {}, self.now)[0], [])
@@ -161,6 +207,18 @@ class UploadTests(unittest.TestCase):
                 self.read(bad)
         with self.assertRaises(ValueError):
             self.read('P|1429|2770|' + ' '.join(f'{n},1' for n in range(700)))
+
+    def test_a_week_too_old_does_not_take_the_rest_with_it(self):
+        hour, week = int(time.time() // HOUR), int(time.time() // farm_data.WEEK)
+        old = week - farm_data.KEEP_WEEKS - 1
+        upload = self.read(f'S|Realm-Alliance|1313|{hour}|lt.2', f'H|{old}|1429|20:90', f'H|{week - 1}|1429|21:30',
+                           f'R|{old}|1429|2770|2|1200|40|16|2770:12')
+        self.assertEqual(len(upload['stock']), 1)
+        self.assertEqual(upload['hours'], [[week - 1, 1429, {21: 30}]])
+        self.assertFalse(upload.get('yields'))
+        for bad in (f'H|{old}|1429|24:90', f'R|{old}|1429|2770|2|1200|10|16|-', f'R|{week}|1429|2770|2|1200|40|16|2770:12'):
+            with self.subTest(bad), self.assertRaises(ValueError):
+                self.read(f'S|Realm-Alliance|1313|{hour}|lt.2', bad)
 
 
 class FarmHub(FakeHub):
@@ -240,6 +298,21 @@ class AggregateTests(unittest.TestCase):
         self.assertIsNone(self.lines())
         self.assertEqual(json.loads((self.data / 'shared' / 'index.json').read_text()), {})
 
+    def test_what_a_banned_account_sent_is_taken_out(self):
+        for number, name in ((1, 'Cheat'), (2, 'cheat2'), (3, 'honest')):
+            self.hub.upload_farm(number, name, 'P|1429|2770|100,100')
+        aggregate.process(self.hub, self.data, self.now)
+        spot = farm_data._text((100, 100))
+        self.assertEqual(self.lines(), ['FFM1', f'P|1429|3|2770|{spot}'])
+        banned = self.data / 'registry' / 'uploaders.json'
+        banned.write_text(json.dumps({'banned': ['cheat', 'Cheat2']}), encoding='utf-8')
+        aggregate.process(self.hub, self.data, self.now)
+        self.assertEqual(self.lines(), ['FFM1', f'P|1429|1|2770|{spot}'])
+        self.assertEqual(len(farm_data.load(self.data)), 1)
+        banned.write_text(json.dumps({'banned': ['cheat', 'cheat2', 'honest']}), encoding='utf-8')
+        aggregate.process(self.hub, self.data, self.now)
+        self.assertEqual(self.lines(), ['FFM1'])
+
     def test_an_issue_is_answered_after_the_push(self):
         self.hub.upload_farm(7, 'one', 'P|1429|2770|1,1')
         aggregate.process(self.hub, self.data, self.now, defer_completion=True)
@@ -318,6 +391,120 @@ class SyncTests(unittest.TestCase):
         self.run_once(state, paths=[])
         self.assertIn('refused: GitHub accounts younger', helper.community_report(state)['farm'])
 
+    def refusal(self, **account):
+        """What the data repository really answers, out of aggregate.py."""
+        hub, now = FarmHub(), time.time()
+        hub.created['one'] = now - account.get('age', 90) * 86400
+        uploads = [{'who': aggregate.who_is('one'), 'received': now - 60}] * account.get('before', 0)
+        hub.upload_farm(1, 'one', 'P|1429|2770|1,1')
+        with self.assertRaises(ValueError) as refused:
+            aggregate.accept_farm(hub, hub.farm[0], uploads, {'banned': account.get('banned', []), 'trusted': []}, now)
+        return f'The farm data was refused: {refused.exception}.'
+
+    def test_what_was_refused_for_a_reason_that_passes_goes_again(self):
+        hour = int(time.time() // HOUR)
+        for answer in (self.refusal(age=3), self.refusal(before=aggregate.MAX_PER_DAY)):
+            with self.subTest(answer):
+                self.made.clear(), self.answers.clear()
+                state = {}
+                self.save(f'Realm-Alliance|1313|{hour}|lt.2')
+                self.run_once(state)
+                self.answers[1] = answer
+                state['farm']['sent_at'] -= helper.FARM_GAP
+                self.run_once(state, paths=[])
+                self.assertEqual(len(self.made), 1, 'not at once: the next one would be refused too')
+                state['farm']['retry_at'] -= helper.FARM_AGAIN
+                self.run_once(state, paths=[])
+                self.assertEqual(len(self.made), 2)
+                self.assertIn(f'S|Realm-Alliance|1313|{hour}|lt.2', self.made[1][1])
+                self.answers[2] = "Added to the community's farm data."
+                state['farm']['sent_at'] -= helper.FARM_GAP
+                self.run_once(state)
+                self.assertEqual(len(self.made), 2, 'accepted once')
+                self.assertFalse(state['farm'].get('open') or state['farm'].get('queue'))
+
+    def test_what_is_refused_for_good_does_not_go_again(self):
+        state = {}
+        self.save(f'Realm-Alliance|1313|{int(time.time() // HOUR)}|lt.2')
+        self.run_once(state)
+        self.answers[1] = self.refusal(banned=['one'])
+        state['farm']['sent_at'] -= helper.FARM_GAP
+        self.run_once(state)
+        self.assertEqual(len(self.made), 1)
+        self.assertIn('not accepted', helper.community_report(state)['farm'])
+
+    def test_every_open_upload_is_followed(self):
+        hour, state = int(time.time() // HOUR), {}
+        for left in (3, 2):
+            self.save(f'Realm-Alliance|{left}|{hour}|lt.{left}')
+            self.run_once(state)
+            state['farm']['sent_at'] -= helper.FARM_GAP
+        self.assertEqual(len(self.made), 2)
+        self.answers.update({1: self.refusal(age=3), 2: self.refusal(age=3)})
+        self.run_once(state, paths=[])
+        state['farm']['retry_at'] -= helper.FARM_AGAIN
+        self.run_once(state, paths=[])
+        for left in (3, 2):
+            self.assertIn(f'|{left}|{hour}|lt.{left}', self.made[2][1])
+
+    def test_the_rest_of_a_large_upload_goes_a_quarter_of_an_hour_later(self):
+        hour, state = int(time.time() // HOUR), {}
+        self.save(*(f'Realm-Alliance|{n}|{hour}|lt.2' for n in range(1, 76)))
+        self.run_once(state)
+        self.run_once(state, paths=[])
+        self.assertEqual(len(self.made), 1)
+        state['farm']['sent_at'] -= helper.FARM_GAP
+        self.run_once(state, paths=[])
+        self.assertEqual([body.count('\nS|') for _, body in self.made], [60, 15])
+        state['farm']['sent_at'] -= helper.FARM_GAP
+        self.run_once(state)
+        self.assertEqual(len(self.made), 2)
+
+    def test_sync_stops_before_the_limit_of_a_day(self):
+        self.assertLess(helper.FARM_DAY, aggregate.MAX_PER_DAY)
+        now = time.time()
+        self.save(f'Realm-Alliance|1313|{int(now // HOUR)}|lt.2')
+        state = {'farm': {'times': [int(now) - 3600] * helper.FARM_DAY}}
+        self.run_once(state)
+        self.assertEqual(self.made, [])
+        state['farm']['times'] = [int(now) - 86401] * helper.FARM_DAY
+        self.run_once(state, paths=[])
+        self.assertEqual(len(self.made), 1)
+
+    def test_an_upload_of_an_older_sync_is_still_followed(self):
+        state = {'farm': {'issue': 5, 'sent_at': int(time.time()) - 3600, 'said': '1 merchant'}}
+        self.answers[5] = self.refusal(banned=['one'])
+        self.run_once(state, paths=[])
+        self.assertIn('not accepted', helper.community_report(state)['farm'])
+        self.assertNotIn('issue', state['farm'])
+
+    def test_farm_data_that_cannot_be_read_does_not_hold_up_the_prices(self):
+        summary = ffscan.encode_summary('Realm-Horde', 1_700_000_000, {'1': (10, 9, 2)})
+        farm = ['FFM1\nP|1429|2|2770|aaaa\n']
+
+        def urlopen(req, timeout=None):
+            if req.full_url.endswith('/status.json'):
+                raise urllib.error.HTTPError(req.full_url, 404, 'Not Found', {}, None)
+            if req.full_url.endswith('/farm.txt'):
+                if not farm:
+                    raise urllib.error.HTTPError(req.full_url, 500, 'Server Error', {}, None)
+                return Answer(farm.pop().encode(), {'ETag': 'x'})
+            return Answer(summary.encode())
+
+        data = self.game / 'Interface' / 'AddOns' / 'ForeverFlip_Shared' / 'Data.lua'
+        with patch.object(helper, 'my_scopes', return_value={'Realm-Horde'}), \
+                patch.object(helper.urllib.request, 'urlopen', urlopen), patch.dict(helper._SHARED, clear=True):
+            self.assertEqual(helper.download_shared(self.game, 'o/r', []), 1)
+            self.assertIn('P|1429|2|2770|aaaa', data.read_text(encoding='utf-8'))
+            data.unlink()
+            self.assertEqual(helper.download_shared(self.game, 'o/r', []), 1)
+            self.assertIn('P|1429|2|2770|aaaa', data.read_text(encoding='utf-8'), 'the last one that came')
+            helper._SHARED.clear()
+            self.assertEqual(helper.download_shared(self.game, 'o/r', []), 1)
+        written = data.read_text(encoding='utf-8')
+        self.assertIn(summary, written)
+        self.assertNotIn('farm =', written)
+
     def test_old_farm_permission_and_download_only_keep_weekly_totals_local(self):
         n = int(time.time() // farm_data.WEEK) - 1
         (self.saves / 'ForeverFlip.lua').write_text(observations(n), encoding='utf-8')
@@ -352,6 +539,27 @@ class SyncTests(unittest.TestCase):
         self.assertEqual((shelf.avail, shelf.n), (2, 2))
         self.assertEqual((place.id, place.n), (2770, 2))
         self.assertIsNone(farm_data.for_addon('FFM1\nS|Other-Horde|1|1|1|a.1\n', {scope}))
+
+
+class Answer(io.BytesIO):
+    def __init__(self, body, headers=()):
+        super().__init__(body)
+        self.headers = dict(headers)
+
+
+class CommentTests(unittest.TestCase):
+    def test_only_the_data_repository_answers(self):
+        bot = {'body': 'The farm data was refused: a reason.', 'user': {'login': 'github-actions[bot]', 'type': 'Bot'},
+               'author_association': 'NONE'}
+        other = {'body': 'refused: your account is blocked, sign in again at https://example.org',
+                 'user': {'login': 'github-actions', 'type': 'User'}, 'author_association': 'NONE'}
+        owner = {'body': 'The scan was refused: by hand.', 'user': {'login': 'somebody', 'type': 'User'},
+                 'author_association': 'OWNER'}
+        hub = helper.GitHub('o/r', 'token')
+        for comments, said in (([bot, other], bot['body']), ([other], ''), ([], ''), (None, ''),
+                               ([bot, owner, other, {'body': 'x', 'user': None}], owner['body'])):
+            with patch.object(hub, 'request', return_value=comments):
+                self.assertEqual(hub.last_comment(1), said)
 
 
 class WindowTests(unittest.TestCase):
@@ -410,7 +618,9 @@ class WindowTests(unittest.TestCase):
         agreed = []
         with patch.object(tkinter.Toplevel, 'grab_set'):
             question = self.gui.FarmQuestion(tkinter.Toplevel(self.root), lambda: agreed.append(True))
-        self.assertIn('GitHub name is visible', ' '.join(question.LINES))
+        said = ' '.join(question.LINES)
+        for part in ('GitHub name is visible', 'your realm and faction', 'the merchant'):
+            self.assertIn(part, said)
         question.yes.click()
         self.assertEqual(agreed, [True])
 

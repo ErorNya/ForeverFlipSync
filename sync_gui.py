@@ -1128,11 +1128,12 @@ class FarmQuestion:
     TITLE = 'Share farm data through Sync?'
     LINES = (
         'It goes to the community data. Every player gets it back with the prices, also the ones who do not share.',
-        'Sent after a visit: what a merchant has left, with the hour you saw it.',
+        'Sent after a visit: your realm and faction, the merchant, what they have left and the hour you saw it.',
         'Sent once a week: how many minutes you farmed in each zone, by hour of the day, added up over the week.',
         'Sent once a week: new places of ore and herbs you found. Map, spot and material.',
         'Never sent: single runs, their dates, when you found a place, your characters, your gold.',
-        'The community data is public. Your GitHub name is visible on what you send.',
+        'The community data is public. Your GitHub name is visible on what you send, so anyone can see which realm '
+        'and faction it plays on and when it was at a merchant.',
         'Off until you turn it on. Sharing your scans is a switch of its own.')
 
     def __init__(self, window, agreed):
