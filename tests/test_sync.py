@@ -1,6 +1,7 @@
 """Full scans for the community: capture in the addon, the Sync helper's formats, the aggregator."""
 
 __import__('_setup')  # this repository and the addon's test helpers on the path
+import contextlib
 import pathlib
 import sys
 import tempfile
@@ -345,7 +346,8 @@ class AggregatorTests(unittest.TestCase):
                                              'at': self.now, 'status': 'pending', 'auctions': 50}])
         registry = self.data/'registry/scans.jsonl'
         before = registry.read_bytes()
-        with patch.object(sys, 'argv', ['aggregate.py', '--data', str(self.data), '--complete-only']), \
+        with contextlib.chdir(self.data.parent), \
+             patch.object(sys, 'argv', ['aggregate.py', '--data', self.data.name, '--complete-only']), \
              patch.dict(aggregate.os.environ, {'GITHUB_REPOSITORY': 'Owner/Data', 'GITHUB_TOKEN': 'test'}), \
              patch.object(aggregate, 'Hub', return_value=hub), \
              patch.object(aggregate, 'process', side_effect=AssertionError('completion must not process scans')):
@@ -358,6 +360,29 @@ class AggregatorTests(unittest.TestCase):
         self.assertEqual(hub.archive, {})
         self.assertEqual(registry.read_bytes(), before)
         self.assertFalse((self.data/'shared').exists())
+
+    def test_the_data_folder_must_be_below_the_start(self):
+        here = self.data.resolve()
+        (here/'data').mkdir()
+        (here/'data-old').mkdir()
+        with contextlib.chdir(here):
+            self.assertEqual(aggregate.data_folder('data'), here/'data')
+            self.assertEqual(aggregate.data_folder(str(here/'data')), here/'data')
+        with contextlib.chdir(here/'data'):
+            for typed in ('..', '.', '', '../data-old', str(here/'data-old'), str(here)):
+                with self.assertRaises(SystemExit, msg=typed):
+                    aggregate.data_folder(typed)
+
+    def test_a_data_folder_elsewhere_stops_the_run_before_anything_is_read(self):
+        (self.data/'start').mkdir()
+        before = sorted(self.data.rglob('*'))
+        with contextlib.chdir(self.data/'start'), \
+             patch.object(sys, 'argv', ['aggregate.py', '--data', '..']), \
+             patch.dict(aggregate.os.environ, {'GITHUB_REPOSITORY': 'Owner/Data', 'GITHUB_TOKEN': 'test'}), \
+             patch.object(aggregate, 'Hub', side_effect=AssertionError('GitHub must not be asked')), \
+             self.assertRaises(SystemExit):
+            aggregate.main()
+        self.assertEqual(sorted(self.data.rglob('*')), before)
 
     def test_confirmation_failure_leaves_accepted_issue_open_for_retry(self):
         hub = FakeHub()

@@ -56,6 +56,7 @@ said the same, because one report is shown in the game and never counted.
 Usage (in the workflow): python aggregate.py --data <data repository checkout>
 Locally, without changing anything on GitHub: python aggregate.py --data <copy> --dry-run
 (reads issues and archives, writes only into the copy; archiving, comments and closing are skipped).
+Start it in a folder above the checkout: one that is not inside the folder you start in is refused.
 Environment: GITHUB_TOKEN, GITHUB_REPOSITORY.
 """
 
@@ -998,6 +999,15 @@ def complete_registered(hub, data: pathlib.Path) -> list[str]:
     return report
 
 
+def data_folder(typed: str) -> pathlib.Path:
+    """The checkout named on the command line, when it is inside the folder the command was started in."""
+    here = os.path.join(os.path.realpath(os.curdir), "")
+    folder = os.path.realpath(typed)
+    if not folder.startswith(here):
+        raise SystemExit(f"{folder} is not inside {here}. Start the command in a folder above it.")
+    return pathlib.Path(folder)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--data", required=True, help="checkout of the data repository")
@@ -1009,8 +1019,8 @@ def main() -> None:
     parser.add_argument("--dry-run", action="store_true",
                         help="change nothing on GitHub (no archive, comment or closing); write only into --data")
     args = parser.parse_args()
+    data = data_folder(args.data)
     hub = (DryHub if args.dry_run else Hub)(os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_TOKEN"])
-    data = pathlib.Path(args.data)
     if args.complete_only:
         report = [] if args.dry_run else complete_registered(hub, data)
     else:
