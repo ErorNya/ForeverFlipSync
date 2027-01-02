@@ -34,6 +34,17 @@ beside the file on GitHub.
   settings and agree to the reload. Sync picks the scan up by itself. It is checked (complete, at most 7 days old, seal
   intact) and shared through a secret gist and an issue in the
   [data repository](https://github.com/ErorNya/ForeverFlip-Data).
+- **Farm data.** Off until you turn on **Share farm data publicly** and agree to what it lists. Sync then opens an issue in the data repository, at most
+  every 15 minutes, with merchant stock and, after a week ends, new ore and herb locations and minutes spent by zone and hour. Your GitHub name is public on each issue.
+  The upload leaves out your character, gold, bags and individual runs. The aggregator uses a hash of the GitHub name in its registry. Everyone can download `farm.txt`.
+  A place needs two players before it can enter a loop.
+- **Also share weekly yields publicly** starts off. If you already share Farm data, turn that switch off and back on to see the choice.
+  Sync can then include completed UTC weeks saved here. Each line gives the map, goal, number of runs, seconds on site, stops, successful stops and counts of target items.
+  A goal needs two runs and ten minutes in one zone in one week. Fishing and skinning stay local. Turning off Farm sharing clears this choice.
+  Issues already sent remain public. No sign-in or sharing is needed to receive the estimates.
+  The aggregator uses the latest eligible week per GitHub account, up to eight weeks old. A rate needs three accounts in the same market, zone and goal.
+  Stop statistics need at least 30 stops each from three accounts. WoW Forever and every Retail region have separate rates.
+  The `R` line extends FFM1. Older readers ignore it. Update the aggregator before distributing the sending version of Sync.
 - **GitHub downloads.** Sync writes community scan summaries for your realms into the
   `ForeverFlip_Shared` addon. No GitHub account is needed to download them.
 - **7-day prices.** In the public build, choose **Get 7 day prices [Beta]** under **Auction prices**.
@@ -237,6 +248,7 @@ working. The site address is unchanged.
 | `github_login.py` | GitHub device-flow sign-in, token kept encrypted for the Windows user |
 | `sync_log.py` | The log file `logs/sync.log`, what is taken out of it, and the hooks for errors nobody caught |
 | `diagnostics.py` | The zip for a bug report and the link to the filled-in form |
+| `farm_data.py` | Farm data: reading it from the addon's save, the upload, its checks, and the shared `farm.txt` |
 | `retail_prices.py` | Site prices for a Retail client: which realms, the download, what is installed |
 | `saves_backup.py` | Daily copies of `ForeverFlip.lua`, off until switched on |
 | `schema.py` | Numbered upgrades of the settings and state files |

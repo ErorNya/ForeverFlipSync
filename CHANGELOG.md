@@ -6,6 +6,11 @@
 
 ### Added
 
+- **Farm data can be shared, if you want to.** Turn on **Share farm data publicly**. Sync then sends the new places of ore and herbs you found once a week, and what merchants had and
+  how busy zones are while you play. The upload is public on GitHub and carries your GitHub name, so Sync shows what is in it and asks first. Your character, gold, bags and
+  exact position are never sent. Everyone gets the result with the community prices: a place counts once two players have found it.
+- **Weekly Farm yields have a separate switch.** Leave it off to keep your totals on this computer. Turning it on shares completed weeks publicly under your GitHub name.
+  Farm can use the median from three players in WoW Forever or in your Retail region even if you share nothing.
 - **The prices button works on WoW Retail.** Choose your `_retail_` folder under Game and press it: Sync gets seven days of prices of your region's
   stackable goods and of the gear, pets and other items of your realms, up to the six you played on last. The site begins to collect a
   realm when somebody asks for it, so the first time the goods come at once and the rest within about two hours. Sync says so.

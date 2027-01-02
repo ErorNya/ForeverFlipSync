@@ -54,6 +54,7 @@ import urllib.parse
 import urllib.request
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import farm_data  # noqa: E402
 import ffscan  # noqa: E402
 from ffscan import scope_file  # noqa: E402
 from game_location import locate_game, GameNotFound, AmbiguousGame  # noqa: E402
@@ -499,6 +500,63 @@ def send(hub: GitHub, state: dict, scan, ident: str, when: str, client: str, pac
     return number
 
 
+FARM_GAP = 15 * 60  # seconds between two uploads of farm data: a tour past ten merchants is one of them
+
+
+def share_farm(game: pathlib.Path, hub: GitHub, state: dict, paths=None, checkpoint=None, *, rates=False) -> None:
+    """Sends what the addon noted about merchants and zones since the last time (farm_data.collect). The switch
+    "Share farm data" decides whether it is called at all."""
+    farm, now = state.setdefault("farm", {}), time.time()
+    if farm.get("issue"):
+        _follow_farm(hub, farm)
+    week = int(now // farm_data.WEEK)
+    if paths is not None and not paths and not farm.get("waiting") and not (rates and farm.get("yield_week") != week):
+        return
+    if 0 <= now - farm.get("sent_at", 0) < FARM_GAP:
+        farm["waiting"] = True
+        return
+    texts = []
+    for path in saved_variable_files(game):  # all of them: one that waited may not have changed since
+        try:
+            texts.append((path.parent.parent.name, path.read_text(encoding="utf-8", errors="replace")))
+        except OSError as exc:
+            log(f"Cannot read {path}: {exc}")
+    try:
+        lines, after = farm_data.collect(texts, farm, now, rates=rates)
+    except ffscan.LuaError as exc:
+        log(f"Cannot read the farm data: {exc}")
+        return
+    if lines:
+        client = client_line(game)
+        title = f"{farm_data.TITLE} {ffscan.market_of(client) or 'forever'} {time.strftime('%Y-%m-%d %H:%M', time.gmtime(now))}"
+        number = hub.create_issue(title, farm_data.issue_body(lines, client, VERSION))["number"]
+        farm.update(issue=number, sent_at=int(now), said=farm_data.describe(lines))
+        farm.pop("refused", None)
+        log(f"Shared farm data: {farm['said']} (issue #{number}).")
+    if rates:
+        farm["yield_week"] = week
+    farm.update(after)
+    farm.pop("waiting", None)
+    if checkpoint:
+        checkpoint()
+
+
+def _follow_farm(hub: GitHub, farm: dict) -> None:
+    """Whether the data repository took the last farm upload: a refusal is shown in the window."""
+    try:
+        if hub.issue(farm["issue"])["state"] != "closed":
+            return
+        answer = hub.last_comment(farm["issue"])
+    except urllib.error.HTTPError as exc:
+        if exc.code not in (404, 410):
+            raise
+        answer = ""
+    farm.pop("issue")
+    if "refused" in answer.lower():
+        farm["refused"] = answer.partition(":")[2].strip() or answer
+        log(f"Farm data: {answer}")
+
+
 def upload_new_scans(game: pathlib.Path, hub: GitHub, state: dict, paths=None, checkpoint=None) -> None:
     checkpoint = checkpoint or (lambda: None)
     client = client_line(game)
@@ -792,7 +850,8 @@ def download_shared(game: pathlib.Path, repo: str, uploaded: list[str] | None = 
     markets = (status or {}).get("markets", {})
     for_addon = {}
     wanted = []
-    for scope in sorted(my_scopes(game)):
+    houses = my_scopes(game)
+    for scope in sorted(houses):
         house = markets.get(scope)
         if status is not None:
             extra = {"checked_at": status.get("checked_at"),
@@ -815,9 +874,9 @@ def download_shared(game: pathlib.Path, repo: str, uploaded: list[str] | None = 
         if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9-]+\.txt", name):
             name = scope_file(scope)
         return fetch_shared(repo, urllib.parse.quote(market_path(market, name)))
-
     # The houses' files come at once, not one after another: each is a separate request.
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+        farm = pool.submit(fetch_shared, repo, market_path(market, "farm.txt"))
         bodies = list(pool.map(fetch, [scope for scope, _ in wanted]))
     # Scans of a house the installed site pack covers are dropped by the pack's loader before the
     # addon reads them: written here they only made Data.lua several megabytes larger.
@@ -849,7 +908,8 @@ def download_shared(game: pathlib.Path, repo: str, uploaded: list[str] | None = 
         (folder / "Plans.lua").write_text(site_link.plans_file([], int(time.time())), encoding="utf-8")
     # Swapped in whole: a /reload in the middle of a write would read half a file.
     site_link._write(folder / "Data.lua",
-                     ffscan.lua_data_file(texts, time.time(), uploaded, for_addon or None, LATEST.get(str(game))))
+                     ffscan.lua_data_file(texts, time.time(), uploaded, for_addon or None, LATEST.get(str(game)),
+                                          farm_data.for_addon(farm.result(), houses)))
     return downloaded
 
 
@@ -960,7 +1020,7 @@ def describe(exc: BaseException) -> str:
 
 
 def run_once(game: pathlib.Path, repo: str, state: dict, token: str | None, upload: bool,
-             paths=None, download=True, checkpoint=None, config=None, progress=None) -> int | None:
+             paths=None, download=True, checkpoint=None, config=None, progress=None, farm=False) -> int | None:
     progress = progress or (lambda _message: None)
     if not community_market(game):
         if not state.get("other_game"):
@@ -969,6 +1029,18 @@ def run_once(game: pathlib.Path, repo: str, state: dict, token: str | None, uplo
             state["other_game"] = True
         return None
     errors, wait, ended = [], 0.0, False
+    if farm and token:
+        progress("Sharing farm data…")
+        try:
+            share_farm(game, GitHub(repo, token), state, paths=paths, checkpoint=checkpoint,
+                       rates=(config or {}).get("farmRates") is True)
+        except (HTTPException, OSError, ValueError, KeyError, TypeError) as exc:
+            state["farm"]["waiting"] = True
+            ended = signed_out(exc)
+            if not ended or not upload:
+                errors.append("Sharing farm data: GitHub no longer accepts the sign-in. Sign in to GitHub again"
+                              if ended else f"Sharing farm data: {describe(exc)}")
+            wait = wait_of(exc)
     if upload:
         if token:
             progress("Uploading scans and journal entries…")
@@ -977,10 +1049,10 @@ def run_once(game: pathlib.Path, repo: str, state: dict, token: str | None, uplo
                 follow_uploads(hub, state)
                 upload_new_scans(game, hub, state, paths=paths, checkpoint=checkpoint)
             except (HTTPException, OSError, ValueError) as exc:
-                ended = signed_out(exc)
+                ended = ended or signed_out(exc)
                 errors.append("Sharing: GitHub no longer accepts the sign-in. Sign in to GitHub again"
                               if ended else f"Sharing: {describe(exc)}")
-                wait = wait_of(exc)
+                wait = max(wait, wait_of(exc))
         elif not state.get("warned"):
             log("Sign in with GitHub under Data sources to share scans (or run with --login). "
                 "Community downloads still work.")
@@ -1023,7 +1095,7 @@ def run_once(game: pathlib.Path, repo: str, state: dict, token: str | None, uplo
         failure = SyncError("; ".join(errors))
         failure.retry_after, failure.signed_out = wait, ended
         raise failure
-    if download or (upload and token):  # something was exchanged
+    if download or ((upload or farm) and token):  # something was exchanged
         exchange["ok_at"] = int(time.time())
         exchange.pop("error", None)
     return count
@@ -1064,6 +1136,10 @@ def community_report(state: dict) -> dict:
     report = {"markets": markets}
     if exchange.get("download_notice"):
         report["github_notice"] = exchange["download_notice"]
+    farm = state.get("farm") or {}
+    if farm.get("refused") or farm.get("said"):
+        report["farm"] = f"refused: {farm['refused']}" if farm.get("refused") else \
+            f"{farm['said']}, sent {_when(farm.get('sent_at') or 0)}"
     ok_at, error_at = exchange.get("ok_at"), exchange.get("error_at") or 0
     if exchange.get("error") and error_at >= (ok_at or 0):
         report["github_error"] = f"Error {_when(error_at)} · {exchange['error']}"
@@ -1206,8 +1282,13 @@ class SyncSession:
         self.refused_token = None  # GitHub answered 401 to it
         self._progress = lambda _message: None
 
+    @property
+    def farm(self):
+        """Whether the player shares farm data: a switch of its own, off until the player agrees."""
+        return bool(self.config.get("farm")) and not self.download_only
+
     def refresh_credentials(self, config, force=False):
-        if self.upload and not self.download_only and (force or not self.token):
+        if (self.upload or self.farm) and not self.download_only and (force or not self.token):
             token = find_token(config)
             if token and token == self.refused_token and not force:
                 token = None  # the file still holds it until the player signs in again
@@ -1362,10 +1443,10 @@ class SyncSession:
         download = force or before != self.last_seen or now >= self.next_download
         try:
             upload = self.upload and not self.download_only
-            count = run_once(self.game, self.repo, self.state, self.token if upload else None, upload,
+            count = run_once(self.game, self.repo, self.state, self.token if upload or self.farm else None, upload,
                              paths=None if force else changed, download=download,
                              checkpoint=lambda: save_json(self.state_path, self.state), config=self.config,
-                             progress=progress)
+                             progress=progress, farm=self.farm)
         except (HTTPException, OSError, ValueError, SyncError) as exc:
             # 30 s, then twice as long each time: GitHub down or over its limit is not asked every
             # half minute for hours. A time it names itself counts when it is longer.
@@ -1687,9 +1768,12 @@ def _main(args, instance=None) -> int:
             log(f"Site prices: {exc}")
             return 1
     upload = not args.download_only and (args.upload or bool(config.get('upload', False)))
-    token = find_token(config) if upload else None
+    farm = not args.download_only and bool(config.get("farm", False))
+    token = find_token(config) if upload or farm else None
     session = SyncSession(game, repo, state, state_path, token, upload, config, download_only=args.download_only)
-    mode = "sharing scans" if token else "scan sharing off"
+    mode = "sharing scans" if token and upload else "scan sharing off"
+    if token and farm:
+        mode += ", sharing farm data"
     if args.download_only:
         mode = "downloads only"
     elif edition.FULL and site_link.load_token(folder):

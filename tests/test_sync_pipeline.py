@@ -369,8 +369,9 @@ class HelperStatusTests(unittest.TestCase):
                 patch.object(helper, 'my_scopes', return_value={'Silvermoon-Server'}), \
                 patch.object(helper.urllib.request, 'urlopen', urlopen):
             self.assertEqual(helper.download_shared(pathlib.Path(tmp), 'o/r', []), 1)
-        self.assertEqual(asked, ['https://raw.githubusercontent.com/o/r/main/shared/retail-eu/status.json',
-                                 'https://raw.githubusercontent.com/o/r/main/shared/retail-eu/Silvermoon-Server.txt'])
+        self.assertEqual(sorted(asked), sorted(['https://raw.githubusercontent.com/o/r/main/shared/retail-eu/status.json',
+                                 'https://raw.githubusercontent.com/o/r/main/shared/retail-eu/farm.txt',
+                                 'https://raw.githubusercontent.com/o/r/main/shared/retail-eu/Silvermoon-Server.txt']))
 
     def test_the_issue_names_the_client(self):
         scan = make_scan(1_700_000_000, market())
