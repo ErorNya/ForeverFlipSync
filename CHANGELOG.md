@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-**In the beta Forever Flip 0x40b + Sync 0xAHb**, which is unsigned
+**In the beta Forever Flip 0x40b2 + Sync 0xAHb2**, which is unsigned. 0xAHb brought the Retail prices, and the Farm data and the prices by hour are new in this one.
 
 ### Added
 
