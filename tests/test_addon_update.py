@@ -3,6 +3,7 @@
 __import__('_setup')  # this repository and the addon's test helpers on the path
 import hashlib
 import io
+import importlib.util
 import pathlib
 import tempfile
 import unittest
@@ -11,6 +12,7 @@ from unittest.mock import patch
 
 import addon_update as au
 import foreverflip_sync as helper
+from _setup import ADDON
 
 
 def package(version, files=None, toc_version=None):
@@ -89,6 +91,32 @@ class PackageTests(unittest.TestCase):
             zf.writestr('ForeverFlip/ForeverFlip.toc', '## Version: 1.2.0\nCore.lua\n')
         with self.assertRaisesRegex(au.UpdateError, 'Core.lua'):
             au.check_package(buffer.getvalue(), '1.2.0')
+
+    def test_a_file_for_one_game_only_is_looked_for_without_its_condition(self):
+        def zipped(*names):
+            buffer = io.BytesIO()
+            with zipfile.ZipFile(buffer, 'w') as zf:
+                zf.writestr('ForeverFlip/ForeverFlip.toc', '## Version: 1.2.0\nCore.lua\n'
+                            'Data\\Retail.lua [AllowLoadGameType standard]\n'
+                            'Data\\Forever.lua [AllowLoad game] [AllowLoadGameType camelot, classic]\n')
+                for name in names:
+                    zf.writestr(f'ForeverFlip/{name}', '-- x')
+            return buffer.getvalue()
+
+        au.check_package(zipped('Core.lua', 'Data/Retail.lua', 'Data/Forever.lua'), '1.2.0')
+        with self.assertRaisesRegex(au.UpdateError, r'missing file: Data/Forever\.lua$'):
+            au.check_package(zipped('Core.lua', 'Data/Retail.lua'), '1.2.0')
+
+    def test_the_package_the_addon_builds_now_is_accepted(self):
+        # 0x40b2 went out with a file list no Sync could read, and only made-up packages were tested here.
+        spec = importlib.util.spec_from_file_location('addon_build', ADDON / 'tools' / 'build.py')
+        build = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(build)
+        version, files = build.read_toc()
+        with tempfile.TemporaryDirectory() as folder:
+            data = build.package(version, files, pathlib.Path(folder)).read_bytes()
+        self.assertLess(len(data), au.MAX_ZIP)
+        self.assertGreater(len(au.check_package(data, version).namelist()), 100)
 
     def test_duplicate_case_insensitive_members_are_refused(self):
         data = package('1.2.0', {'Core.lua': 'one', 'core.lua': 'two'})

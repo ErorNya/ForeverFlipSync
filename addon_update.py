@@ -228,7 +228,8 @@ def check_package(data: bytes, version: str) -> zipfile.ZipFile:
     if toc_version(toc) != version:
         raise UpdateError(f"the release's TOC says {toc_version(toc)}, not {version}")
     for line in toc.splitlines():
-        name = line.strip().replace("\\", "/")
+        # A file for one game only ends in its condition: "Data\Retail.lua [AllowLoadGameType standard]".
+        name = re.sub(r"(\s+\[[^\[\]]*\])+$", "", line.strip()).replace("\\", "/")
         if name and not name.startswith("#") and f"{ADDON}/{name}".casefold() not in files:
             raise UpdateError(f"the release's TOC lists a missing file: {name}")
     return archive
